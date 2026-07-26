@@ -1,6 +1,19 @@
-# Mandatory Architecture Contract
+# Mandatory Engineering and Architecture Contract
 
 This file applies to every human and AI implementation in this repository.
+
+## Required Behavior For Every Request
+
+Before interpreting or acting on every new user request, including a follow-up in an existing thread, use `.agents/skills/commerce-engineering-discipline/SKILL.md`.
+
+- Do not inspect, edit, test, commit, push, create or merge a PR, or change issue state unless the user explicitly approves that named action.
+- Use evidence to establish root cause before proposing or implementing a fix. Do not guess or fill missing facts with assumptions.
+- Do not use a workaround, shortcut, fallback, temporary bypass, or scope reduction without explicit user approval.
+- Every plan and PR must include a UI-only customer acceptance path, or state the exact missing customer-facing prerequisite.
+
+For every frontend implementation, frontend bug fix, frontend refactor, frontend review, or change to visible browser behavior, also use `.agents/skills/commerce-frontend-quality/SKILL.md`. Its analysis-only phase, state-integrity rules, behavior proofs, manual customer-browser validation, and completion gate are mandatory.
+
+For every asynchronous workflow or change crossing API, outbox, broker, worker, scheduler, database lifecycle, or customer-visible background processing, also use `.agents/skills/commerce-async-runtime-quality/SKILL.md`. Its analysis-only phase, canonical routing rules, real-runtime evidence, customer UI proof, and completion gate are mandatory.
 
 ## Required Reading Before Editing
 
