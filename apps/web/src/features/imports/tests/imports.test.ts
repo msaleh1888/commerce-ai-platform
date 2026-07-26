@@ -5,7 +5,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { ImportStateView } from "../components/ImportWorkspace";
 import type { ImportDetail } from "../schemas/view-model";
-import { toImportFeatureState } from "../schemas/view-model";
+import {
+  beginImportRefresh,
+  failImportRefresh,
+  shouldRefreshImportStatus,
+  toImportFeatureState,
+} from "../schemas/view-model";
 
 globalThis.React = React;
 
@@ -28,8 +33,8 @@ const completedImport: ImportDetail = {
   ],
   counts: { accepted: 1, rejected: 0 },
   id: "import_1",
-  products: [
-    {
+  productsPage: {
+    items: [{
       brand: "Northstar",
       category: "Footwear",
       currency: "USD",
@@ -42,8 +47,10 @@ const completedImport: ImportDetail = {
       sourceRowNumber: 1,
       supplierSku: "SKU-1",
       title: "Trail Shoe",
-    },
-  ],
+    }],
+    limit: 50,
+    nextAfterRow: null,
+  },
   source: {
     byteSize: 120,
     contentType: "text/csv",
@@ -74,4 +81,24 @@ test("completed import renders counts, provenance, raw source values, and audit 
   assert.match(markup, /m3_supplier_v1/);
   assert.match(markup, /Import artifact stored and processing queued/);
   assert.match(markup, /Import processing completed/);
+});
+
+test("import feature refreshes only while a durable import is non-terminal", () => {
+  assert.equal(shouldRefreshImportStatus("queued"), true);
+  assert.equal(shouldRefreshImportStatus("processing"), true);
+  assert.equal(shouldRefreshImportStatus("completed"), false);
+  assert.equal(shouldRefreshImportStatus("failed"), false);
+});
+
+test("background refresh and refresh failure preserve the rendered import detail", () => {
+  const ready = toImportFeatureState(completedImport, ["catalog.import:read"]);
+  const refreshing = beginImportRefresh(ready, ["catalog.import:read"]);
+  const failed = failImportRefresh(refreshing, "Status refresh failed.");
+
+  assert.equal(refreshing.kind, "ready");
+  assert.equal(refreshing.kind === "ready" && refreshing.detail, completedImport);
+  assert.equal(refreshing.kind === "ready" && refreshing.refresh, "refreshing");
+  assert.equal(failed.kind, "ready");
+  assert.equal(failed.kind === "ready" && failed.detail, completedImport);
+  assert.equal(failed.kind === "ready" && failed.refresh, "failed");
 });

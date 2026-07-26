@@ -6,7 +6,11 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from commerce_ai_api.modules.catalog.application.dtos import SupplierProductViewDTO, UpsertSupplierProductCommand
+from commerce_ai_api.modules.catalog.application.dtos import (
+    SupplierProductPageDTO,
+    SupplierProductViewDTO,
+    UpsertSupplierProductCommand,
+)
 from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel
 
 
@@ -58,13 +62,28 @@ class SupplierProductRepository:
         existing.provenance = command.provenance
         existing.updated_at = now
 
-    def list_for_import(self, *, tenant_id: str, import_id: str) -> tuple[SupplierProductViewDTO, ...]:
+    def list_for_import(
+        self,
+        *,
+        tenant_id: str,
+        import_id: str,
+        after_row: int | None,
+        limit: int,
+    ) -> SupplierProductPageDTO:
+        statement = select(SupplierProductModel).where(
+            SupplierProductModel.tenant_id == tenant_id,
+            SupplierProductModel.import_id == import_id,
+        )
+        if after_row is not None:
+            statement = statement.where(SupplierProductModel.source_row_number > after_row)
         products = self._session.scalars(
-            select(SupplierProductModel)
-            .where(SupplierProductModel.tenant_id == tenant_id, SupplierProductModel.import_id == import_id)
+            statement
             .order_by(SupplierProductModel.source_row_number)
+            .limit(limit + 1)
         ).all()
-        return tuple(
+        has_next_page = len(products) > limit
+        page_products = products[:limit]
+        items = tuple(
             SupplierProductViewDTO(
                 id=product.id,
                 tenant_id=product.tenant_id,
@@ -81,5 +100,10 @@ class SupplierProductRepository:
                 raw_source=product.raw_source,
                 provenance=product.provenance,
             )
-            for product in products
+            for product in page_products
+        )
+        return SupplierProductPageDTO(
+            items=items,
+            next_after_row=page_products[-1].source_row_number if has_next_page else None,
+            limit=limit,
         )

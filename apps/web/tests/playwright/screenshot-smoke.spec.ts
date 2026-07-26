@@ -57,6 +57,23 @@ test.describe("M2 screenshot smoke coverage", () => {
   for (const scenario of scenarios) {
     test(scenario.name, async ({ page }) => {
       await page.setViewportSize(scenario.viewport);
+      await page.route("http://localhost:8000/auth/session", async (route) => {
+        await route.fulfill({
+          contentType: "application/json",
+          json: {
+            actor: { email: "nora.manager@northstar.example", id: "user_nora", name: "Nora Patel" },
+            activeTenant: { id: "tenant_northstar", name: "Northstar Retail", slug: "northstar-retail" },
+            allowedCapabilities: ["catalog.import:create", "catalog.import:read", "catalog.review:read"],
+            memberships: [{
+              allowedCapabilities: ["catalog.import:create", "catalog.import:read", "catalog.review:read"],
+              role: "catalog_manager",
+              tenant: { id: "tenant_northstar", name: "Northstar Retail", slug: "northstar-retail" },
+            }],
+            role: "catalog_manager",
+          },
+          status: 200,
+        });
+      });
       await page.goto(scenario.path);
 
       if (scenario.path === "/dashboard") {

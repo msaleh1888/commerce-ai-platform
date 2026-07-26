@@ -1,0 +1,135 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "infra: up",
+      "type": "shell",
+      "command": "docker compose -f docker-compose.dev.yml up -d",
+      "problemMatcher": []
+    },
+    {
+      "label": "infra: down",
+      "type": "shell",
+      "command": "docker compose -f docker-compose.dev.yml down",
+      "problemMatcher": []
+    },
+    {
+      "label": "infra: ps",
+      "type": "shell",
+      "command": "docker compose -f docker-compose.dev.yml ps",
+      "problemMatcher": []
+    },
+    {
+      "label": "setup: python deps",
+      "type": "shell",
+      "command": "python -m pip install -e \".[dev]\"",
+      "problemMatcher": []
+    },
+    {
+      "label": "setup: web deps",
+      "type": "shell",
+      "command": "npm --prefix apps/web install",
+      "problemMatcher": []
+    },
+    {
+      "label": "db: migrate and seed",
+      "type": "shell",
+      "command": "python -m alembic -c apps/api/alembic.ini upgrade head; python -m commerce_ai_api.scripts.seed_demo --apply",
+      "options": {
+        "env": {
+          "COMMERCE_AI_DATABASE_URL": "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",
+          "COMMERCE_AI_DEMO_SEED_PASSWORD": "local-only-test-password"
+        }
+      },
+      "dependsOn": ["infra: up"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "dev: api",
+      "type": "shell",
+      "command": "python -m uvicorn commerce_ai_api.main:app --reload --host 0.0.0.0 --port 8000",
+      "options": {
+        "env": {
+          "COMMERCE_AI_ENVIRONMENT": "local",
+          "COMMERCE_AI_DATABASE_URL": "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",
+          "COMMERCE_AI_REDIS_URL": "redis://localhost:6379/0",
+          "COMMERCE_AI_QDRANT_URL": "http://localhost:6333",
+          "COMMERCE_AI_IMPORT_ARTIFACT_ENDPOINT_URL": "http://localhost:9000",
+          "COMMERCE_AI_IMPORT_ARTIFACT_BUCKET": "commerce-ai-import-artifacts",
+          "COMMERCE_AI_IMPORT_ARTIFACT_REGION": "us-east-1",
+          "COMMERCE_AI_IMPORT_ARTIFACT_ACCESS_KEY": "commerce_ai_import_app",
+          "COMMERCE_AI_IMPORT_ARTIFACT_SECRET_KEY": "commerce_ai_import_app_password",
+          "COMMERCE_AI_IMPORT_ARTIFACT_USE_TLS": "false",
+          "COMMERCE_AI_WEB_ORIGIN": "http://localhost:3000"
+        }
+      },
+      "dependsOn": ["db: migrate and seed"],
+      "dependsOrder": "sequence",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "dev: worker",
+      "type": "shell",
+      "command": "python -m celery -A commerce_ai_worker.celery_app:celery_app worker --loglevel=INFO",
+      "options": {
+        "env": {
+          "COMMERCE_AI_WORKER_ENVIRONMENT": "local",
+          "COMMERCE_AI_WORKER_DATABASE_URL": "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",
+          "COMMERCE_AI_WORKER_BROKER_URL": "redis://localhost:6379/0",
+          "COMMERCE_AI_WORKER_RESULT_BACKEND": "redis://localhost:6379/1",
+          "COMMERCE_AI_IMPORT_ARTIFACT_ENDPOINT_URL": "http://localhost:9000",
+          "COMMERCE_AI_IMPORT_ARTIFACT_BUCKET": "commerce-ai-import-artifacts",
+          "COMMERCE_AI_IMPORT_ARTIFACT_REGION": "us-east-1",
+          "COMMERCE_AI_IMPORT_ARTIFACT_ACCESS_KEY": "commerce_ai_import_app",
+          "COMMERCE_AI_IMPORT_ARTIFACT_SECRET_KEY": "commerce_ai_import_app_password",
+          "COMMERCE_AI_IMPORT_ARTIFACT_USE_TLS": "false"
+        }
+      },
+      "dependsOn": ["infra: up"],
+      "dependsOrder": "sequence",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "dev: scheduler",
+      "type": "shell",
+      "command": "python -m celery -A commerce_ai_worker.celery_app:celery_app beat --loglevel=INFO",
+      "options": {
+        "env": {
+          "COMMERCE_AI_WORKER_ENVIRONMENT": "local",
+          "COMMERCE_AI_WORKER_DATABASE_URL": "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",
+          "COMMERCE_AI_WORKER_BROKER_URL": "redis://localhost:6379/0",
+          "COMMERCE_AI_WORKER_RESULT_BACKEND": "redis://localhost:6379/1"
+        }
+      },
+      "dependsOn": ["infra: up"],
+      "dependsOrder": "sequence",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "dev: web",
+      "type": "shell",
+      "command": "npm --prefix apps/web run dev",
+      "options": {
+        "env": {
+          "NEXT_PUBLIC_COMMERCE_AI_API_BASE_URL": "http://localhost:8000"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "dev: start local app",
+      "dependsOn": ["dev: api", "dev: worker", "dev: scheduler", "dev: web"],
+      "dependsOrder": "parallel",
+      "problemMatcher": [],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    }
+  ]
+}

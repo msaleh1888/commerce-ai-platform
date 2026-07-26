@@ -9,9 +9,14 @@ venv/
 # Node
 node_modules/
 .next/
+.next-build/
 .next-playwright/
 out/
 *.tsbuildinfo
+
+# Local runtime state
+.local-logs/
+celerybeat-schedule*
 
 # Local environment
 .env

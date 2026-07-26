@@ -1,27 +1,48 @@
-import type { ImportDetail } from "../schemas/view-model";
+import { requestJson } from "@/lib/api-client";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_COMMERCE_AI_API_URL ?? "http://localhost:8000";
+import { decodeImportDetail, type ImportDetail } from "../schemas/view-model";
 
 export async function uploadSupplierCatalog(file: File): Promise<{ id: string; tenantId: string; status: string }> {
   const body = new FormData();
-  body.append("file", file);
-  const response = await fetch(`${API_BASE_URL}/imports`, {
+  body.append("file", normalizeCatalogUploadFile(file));
+  return requestJson("/imports", {
     body,
-    credentials: "include",
     method: "POST",
-  });
-  if (!response.ok) {
-    throw new Error(`Import upload failed with ${response.status}.`);
-  }
-  return response.json();
+  }, decodeCreatedImport);
 }
 
-export async function loadImportDetail(importId: string): Promise<ImportDetail> {
-  const response = await fetch(`${API_BASE_URL}/imports/${importId}`, {
-    credentials: "include",
-  });
-  if (!response.ok) {
-    throw new Error(`Import detail failed with ${response.status}.`);
+function normalizeCatalogUploadFile(file: File): File {
+  const filename = file.name.toLowerCase();
+  const browserCsvTypes = new Set(["", "text/csv", "text/plain", "application/vnd.ms-excel"]);
+  if (filename.endsWith(".csv") && browserCsvTypes.has(file.type.toLowerCase())) {
+    return new File([file], file.name, { lastModified: file.lastModified, type: "text/csv" });
   }
-  return response.json();
+  return file;
+}
+
+export async function loadImportDetail(
+  importId: string,
+  options: { readonly afterRow?: number; readonly limit?: number; readonly signal?: AbortSignal } = {},
+): Promise<ImportDetail> {
+  const query = new URLSearchParams();
+  if (options.afterRow !== undefined) query.set("afterRow", String(options.afterRow));
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  const suffix = query.size > 0 ? `?${query.toString()}` : "";
+  return requestJson(`/imports/${encodeURIComponent(importId)}${suffix}`, { signal: options.signal }, decodeImportDetail);
+}
+
+function decodeCreatedImport(value: unknown): { id: string; tenantId: string; status: string } {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("id" in value) ||
+    !("tenantId" in value) ||
+    !("status" in value) ||
+    typeof value.id !== "string" ||
+    typeof value.tenantId !== "string" ||
+    typeof value.status !== "string"
+  ) {
+    throw new Error("Invalid import creation response.");
+  }
+  return { id: value.id, tenantId: value.tenantId, status: value.status };
 }

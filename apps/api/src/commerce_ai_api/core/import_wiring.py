@@ -6,9 +6,16 @@ from commerce_ai_api.core.config import get_settings
 from commerce_ai_api.db.session import SqlAlchemyUnitOfWork
 from commerce_ai_api.modules.catalog.infrastructure.persistence.repositories import SupplierProductRepository
 from commerce_ai_api.modules.catalog_ingestion.application.storage import ImportArtifactStorage
-from commerce_ai_api.modules.catalog_ingestion.application.use_cases import CreateImport, GetImportDetail, ProcessImport
+from commerce_ai_api.modules.catalog_ingestion.application.use_cases import (
+    CreateImport,
+    DispatchPendingImportOutbox,
+    GetImportDetail,
+    ImportTaskPublisher,
+    ProcessImport,
+)
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.repositories import CatalogImportRepository
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.providers.memory_artifact_storage import InMemoryImportArtifactStorage
+from commerce_ai_api.modules.catalog_ingestion.infrastructure.providers.celery_task_publisher import CeleryImportTaskPublisher
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.providers.s3_artifact_storage import (
     S3ImportArtifactStorage,
     S3ImportArtifactStorageConfig,
@@ -36,15 +43,41 @@ def _build_artifact_storage(db_session: Session) -> ImportArtifactStorage:
     )
 
 
-def build_create_import(db_session: Session) -> CreateImport:
-    return CreateImport(CatalogImportRepository(db_session), _build_artifact_storage(db_session), SqlAlchemyUnitOfWork(db_session))
+def build_create_import(
+    db_session: Session,
+    *,
+    artifact_storage: ImportArtifactStorage | None = None,
+    task_publisher: ImportTaskPublisher | None = None,
+) -> CreateImport:
+    return CreateImport(
+        CatalogImportRepository(db_session),
+        artifact_storage or _build_artifact_storage(db_session),
+        SqlAlchemyUnitOfWork(db_session),
+        build_dispatch_pending_import_outbox(db_session, task_publisher=task_publisher),
+    )
 
 
-def build_process_import(db_session: Session) -> ProcessImport:
+def build_dispatch_pending_import_outbox(
+    db_session: Session,
+    *,
+    task_publisher: ImportTaskPublisher | None = None,
+) -> DispatchPendingImportOutbox:
+    return DispatchPendingImportOutbox(
+        CatalogImportRepository(db_session),
+        task_publisher or CeleryImportTaskPublisher(broker_url=get_settings().redis_url),
+        SqlAlchemyUnitOfWork(db_session),
+    )
+
+
+def build_process_import(
+    db_session: Session,
+    *,
+    artifact_storage: ImportArtifactStorage | None = None,
+) -> ProcessImport:
     return ProcessImport(
         CatalogImportRepository(db_session),
         SupplierProductRepository(db_session),
-        _build_artifact_storage(db_session),
+        artifact_storage or _build_artifact_storage(db_session),
         SqlAlchemyUnitOfWork(db_session),
     )
 

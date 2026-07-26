@@ -1,16 +1,16 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { AppShell, type ShellDemoContext } from "@/components/layout";
-import { AuthApiError, getSession } from "@/features/auth/api";
+import { getSession, logout } from "@/features/auth/api";
 import type { DemoSessionView } from "@/features/demo-data/contracts";
 import { CurrentSessionProvider } from "@/lib/auth";
 
 type ShellSessionState =
   | { readonly kind: "loading" }
   | { readonly kind: "authenticated"; readonly session: DemoSessionView }
-  | { readonly kind: "demo"; readonly session: DemoSessionView }
   | { readonly kind: "signed_out" };
 
 type AuthenticatedShellBoundaryProps = {
@@ -20,6 +20,7 @@ type AuthenticatedShellBoundaryProps = {
 
 export function AuthenticatedShellBoundary({ children, demoContext }: AuthenticatedShellBoundaryProps) {
   const [sessionState, setSessionState] = useState<ShellSessionState>({ kind: "loading" });
+  const router = useRouter();
 
   useEffect(() => {
     let cancelled = false;
@@ -30,13 +31,8 @@ export function AuthenticatedShellBoundary({ children, demoContext }: Authentica
           setSessionState({ kind: "authenticated", session });
         }
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         if (cancelled) {
-          return;
-        }
-
-        if (process.env.NODE_ENV === "development" && !(error instanceof AuthApiError)) {
-          setSessionState({ kind: "demo", session: demoContext.session });
           return;
         }
 
@@ -48,12 +44,25 @@ export function AuthenticatedShellBoundary({ children, demoContext }: Authentica
     };
   }, [demoContext.session]);
 
+  useEffect(() => {
+    if (sessionState.kind === "signed_out") {
+      const returnTo = `${window.location.pathname}${window.location.search}`;
+      router.replace(`/sign-in?returnTo=${encodeURIComponent(returnTo)}`);
+    }
+  }, [router, sessionState.kind]);
+
   if (sessionState.kind === "loading") {
     return <ShellStatus title="Restoring session" detail="Checking the secure Commerce AI session." />;
   }
 
   if (sessionState.kind === "signed_out") {
-    return <ShellStatus title="Authentication required" detail="Sign in through the Commerce AI API to open tenant operations." />;
+    return <ShellStatus title="Authentication required" detail="Opening sign in." />;
+  }
+
+  async function signOut() {
+    await logout();
+    router.replace("/sign-in");
+    router.refresh();
   }
 
   return (
@@ -62,6 +71,7 @@ export function AuthenticatedShellBoundary({ children, demoContext }: Authentica
         processingIndicator={demoContext.processingIndicator}
         session={sessionState.session}
         sessionMode={sessionState.kind}
+        onSignOut={signOut}
       >
         {children}
       </AppShell>

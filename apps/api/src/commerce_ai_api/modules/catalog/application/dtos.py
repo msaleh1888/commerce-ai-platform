@@ -37,3 +37,10 @@ class SupplierProductViewDTO:
     manufacturer_part_number: str | None
     raw_source: dict[str, str]
     provenance: dict[str, str | int]
+
+
+@dataclass(frozen=True)
+class SupplierProductPageDTO:
+    items: tuple[SupplierProductViewDTO, ...]
+    next_after_row: int | None
+    limit: int

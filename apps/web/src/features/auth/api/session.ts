@@ -6,8 +6,7 @@ import type {
   DemoTenantId,
   DemoTenantView,
 } from "@/features/demo-data/contracts";
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_COMMERCE_AI_API_BASE_URL ?? "http://localhost:8000";
+import { API_BASE_URL } from "@/lib/api-client";
 
 interface ApiActorView {
   readonly id: string;

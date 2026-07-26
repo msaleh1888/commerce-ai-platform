@@ -97,11 +97,29 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install frontend dependencies and Chromium
+        working-directory: apps/web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
       - name: Validate Docker Compose config
         run: docker compose config --quiet
 
-      - name: Start API runtime
-        run: docker compose up --build --wait api
+      - name: Resolve pinned Compose images
+        run: docker compose pull minio-provision
+
+      - name: Start import runtime
+        env:
+          COMMERCE_AI_DEMO_SEED_PASSWORD: ci-only-demo-password
+        run: docker compose up --build --wait api worker scheduler web
 
       - name: Apply database migrations
         run: docker compose run --rm api python -m alembic -c apps/api/alembic.ini upgrade head
@@ -122,6 +140,47 @@ jobs:
             http://localhost:8000/auth/login
           curl --fail --silent --show-error --cookie "$cookie_jar" http://localhost:8000/auth/session \
             | grep --fixed-strings '"email":"nora.manager@northstar.example"'
+
+      - name: Complete a catalog import through Compose
+        env:
+          COMMERCE_AI_DEMO_SEED_PASSWORD: ci-only-demo-password
+        run: |
+          cookie_jar="$RUNNER_TEMP/commerce-ai-session-cookie.txt"
+          catalog_file="$RUNNER_TEMP/northstar-products.csv"
+          cat > "$catalog_file" <<'CSV'
+          supplier_sku,title,brand,category,price,currency,gtin,mpn
+          SKU-CI-1,Northstar Trail Shoe,Northstar,Footwear,89.99,USD,1234567890123,MPN-CI-1
+          CSV
+          upload=$(curl --fail --silent --show-error --cookie "$cookie_jar" \
+            --form "file=@${catalog_file};type=text/csv" \
+            http://localhost:8000/imports)
+          import_id=$(printf '%s' "$upload" | python -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+          for attempt in $(seq 1 30); do
+            detail=$(curl --fail --silent --show-error --cookie "$cookie_jar" "http://localhost:8000/imports/${import_id}")
+            status=$(printf '%s' "$detail" | python -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+            if [ "$status" = "completed" ]; then
+              printf '%s' "$detail" | python -c 'import json, sys; body=json.load(sys.stdin); assert body["counts"]["accepted"] == 1; assert body["productsPage"]["items"][0]["supplierSku"] == "SKU-CI-1"'
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Import ${import_id} did not complete" >&2
+          exit 1
+
+      - name: Run full-stack browser import workflow
+        working-directory: apps/web
+        env:
+          COMMERCE_AI_E2E_PASSWORD: ci-only-demo-password
+        run: npm run test:e2e:full-stack
+
+      - name: Upload full-stack diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-stack-playwright-diagnostics
+          path: |
+            apps/web/tests/playwright/.artifacts/full-stack-report
+            apps/web/tests/playwright/.artifacts/full-stack-results
 
       - name: Tear down Docker Compose runtime
         if: always()

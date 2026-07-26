@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Integer, JSON, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKeyConstraint, Integer, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from commerce_ai_api.db.base import Base
@@ -11,7 +11,15 @@ from commerce_ai_api.db.base import Base
 
 class SupplierProductModel(Base):
     __tablename__ = "supplier_products"
-    __table_args__ = (UniqueConstraint("tenant_id", "import_id", "source_row_number", name="uq_supplier_products_import_row"),)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "import_id"],
+            ["catalog_imports.tenant_id", "catalog_imports.id"],
+            name="fk_supplier_products_tenant_import",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("tenant_id", "import_id", "source_row_number", name="uq_supplier_products_import_row"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)

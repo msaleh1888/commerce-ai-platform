@@ -1,0 +1,82 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Commerce AI API",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": ["commerce_ai_api.main:app", "--reload", "--host", "0.0.0.0", "--port", "8000"],
+      "console": "integratedTerminal",
+      "env": {
+        "COMMERCE_AI_ENVIRONMENT": "local",
+        "COMMERCE_AI_DATABASE_URL": "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",
+        "COMMERCE_AI_REDIS_URL": "redis://localhost:6379/0",
+        "COMMERCE_AI_QDRANT_URL": "http://localhost:6333",
+        "COMMERCE_AI_IMPORT_ARTIFACT_ENDPOINT_URL": "http://localhost:9000",
+        "COMMERCE_AI_IMPORT_ARTIFACT_BUCKET": "commerce-ai-import-artifacts",
+        "COMMERCE_AI_IMPORT_ARTIFACT_REGION": "us-east-1",
+        "COMMERCE_AI_IMPORT_ARTIFACT_ACCESS_KEY": "commerce_ai_import_app",
+        "COMMERCE_AI_IMPORT_ARTIFACT_SECRET_KEY": "commerce_ai_import_app_password",
+        "COMMERCE_AI_IMPORT_ARTIFACT_USE_TLS": "false",
+        "COMMERCE_AI_WEB_ORIGIN": "http://localhost:3000"
+      }
+    },
+    {
+      "name": "Commerce AI Web",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "npm --prefix apps/web run dev",
+      "env": {
+        "NEXT_PUBLIC_COMMERCE_AI_API_BASE_URL": "http://localhost:8000"
+      }
+    },
+    {
+      "name": "Commerce AI Worker",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "celery",
+      "args": ["-A", "commerce_ai_worker.celery_app:celery_app", "worker", "--loglevel=INFO", "--pool=solo"],
+      "console": "integratedTerminal",
+      "env": {
+        "COMMERCE_AI_WORKER_ENVIRONMENT": "local",
+        "COMMERCE_AI_WORKER_DATABASE_URL": "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",
+        "COMMERCE_AI_WORKER_BROKER_URL": "redis://localhost:6379/0",
+        "COMMERCE_AI_WORKER_RESULT_BACKEND": "redis://localhost:6379/1",
+        "COMMERCE_AI_IMPORT_ARTIFACT_ENDPOINT_URL": "http://localhost:9000",
+        "COMMERCE_AI_IMPORT_ARTIFACT_BUCKET": "commerce-ai-import-artifacts",
+        "COMMERCE_AI_IMPORT_ARTIFACT_REGION": "us-east-1",
+        "COMMERCE_AI_IMPORT_ARTIFACT_ACCESS_KEY": "commerce_ai_import_app",
+        "COMMERCE_AI_IMPORT_ARTIFACT_SECRET_KEY": "commerce_ai_import_app_password",
+        "COMMERCE_AI_IMPORT_ARTIFACT_USE_TLS": "false"
+      }
+    },
+    {
+      "name": "Commerce AI Scheduler",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "celery",
+      "args": ["-A", "commerce_ai_worker.celery_app:celery_app", "beat", "--loglevel=INFO"],
+      "console": "integratedTerminal",
+      "env": {
+        "COMMERCE_AI_WORKER_ENVIRONMENT": "local",
+        "COMMERCE_AI_WORKER_DATABASE_URL": "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",
+        "COMMERCE_AI_WORKER_BROKER_URL": "redis://localhost:6379/0",
+        "COMMERCE_AI_WORKER_RESULT_BACKEND": "redis://localhost:6379/1"
+      }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Commerce AI: Local",
+      "configurations": [
+        "Commerce AI API",
+        "Commerce AI Web",
+        "Commerce AI Worker",
+        "Commerce AI Scheduler"
+      ],
+      "preLaunchTask": "db: migrate and seed",
+      "stopAll": true
+    }
+  ]
+}
