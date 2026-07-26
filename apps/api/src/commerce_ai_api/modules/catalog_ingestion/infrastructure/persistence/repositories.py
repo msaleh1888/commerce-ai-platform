@@ -46,11 +46,10 @@ class CatalogImportRepository:
             )
         )
         if existing is not None:
-            if existing.status != ImportStatus.CREATED:
-                raise ValueError("An import with this content already exists for the tenant.")
             return ImportReservationDTO(
                 import_id=existing.id,
                 tenant_id=existing.tenant_id,
+                status=existing.status,
                 artifact_key=existing.artifact_key,
                 operation_id=existing.operation_id,
                 correlation_id=existing.correlation_id,
@@ -82,6 +81,7 @@ class CatalogImportRepository:
         return ImportReservationDTO(
             import_id=import_id,
             tenant_id=tenant_id,
+            status=ImportStatus.CREATED,
             artifact_key=artifact_key,
             operation_id=operation_id,
             correlation_id=correlation_id,

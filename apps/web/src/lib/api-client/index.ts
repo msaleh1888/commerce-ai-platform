@@ -3,6 +3,7 @@ export const API_BASE_URL =
 
 export type ApiErrorKind =
   | "aborted"
+  | "conflict"
   | "forbidden"
   | "invalid_response"
   | "network"
@@ -16,6 +17,7 @@ export class ApiClientError extends Error {
     message: string,
     readonly kind: ApiErrorKind,
     readonly status: number | null = null,
+    readonly body: Record<string, unknown> | null = null,
   ) {
     super(message);
     this.name = "ApiClientError";
@@ -26,6 +28,7 @@ function kindForStatus(status: number): ApiErrorKind {
   if (status === 401) return "unauthenticated";
   if (status === 403) return "forbidden";
   if (status === 404) return "not_found";
+  if (status === 409) return "conflict";
   if (status === 400 || status === 415 || status === 422) return "validation";
   return "server";
 }
@@ -49,7 +52,8 @@ export async function requestJson<T>(
   }
 
   if (!response.ok) {
-    throw new ApiClientError(await safeErrorMessage(response), kindForStatus(response.status), response.status);
+    const error = await safeError(response);
+    throw new ApiClientError(error.message, kindForStatus(response.status), response.status, error.body);
   }
 
   let payload: unknown;
@@ -62,19 +66,18 @@ export async function requestJson<T>(
   }
 }
 
-async function safeErrorMessage(response: Response): Promise<string> {
+async function safeError(response: Response): Promise<{ message: string; body: Record<string, unknown> | null }> {
   try {
     const payload: unknown = await response.json();
-    if (
-      typeof payload === "object" &&
-      payload !== null &&
-      "message" in payload &&
-      typeof payload.message === "string"
-    ) {
-      return payload.message;
+    if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
+      const body = payload as Record<string, unknown>;
+      if (typeof body.message === "string") {
+        return { body, message: body.message };
+      }
+      return { body, message: "The API request failed." };
     }
   } catch {
     // Non-JSON error responses intentionally use the generic safe message.
   }
-  return "The API request failed.";
+  return { body: null, message: "The API request failed." };
 }

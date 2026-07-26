@@ -33,6 +33,18 @@ test("customer signs in and observes successful and failed asynchronous imports"
   await expect(validPanel.getByText("completed", { exact: true })).toBeVisible({ timeout: 45_000 });
   await expect(validPanel.getByText("1 accepted, 0 rejected", { exact: true })).toBeVisible();
   await expect(validPanel.getByText(`SKU-M3-${suffix}`, { exact: true })).toBeVisible();
+
+  await page.getByLabel("Catalog file").setInputFiles({
+    buffer: Buffer.from(validFixture),
+    mimeType: "text/csv",
+    name: validFilename,
+  });
+  await page.getByRole("button", { name: "Upload" }).click();
+  await expect(page.getByText("This catalog was already imported. Showing the existing import.", { exact: true })).toBeVisible();
+  await expect(validPanel.getByRole("heading", { name: validFilename })).toBeVisible();
+  await expect(validPanel.getByText("completed", { exact: true })).toBeVisible();
+  await expect(page.getByText("The catalog could not be uploaded because the API is unavailable.", { exact: true })).not.toBeVisible();
+
   const provenancePanel = page.locator("section").filter({
     has: page.getByRole("heading", { name: "Provenance" }),
   });

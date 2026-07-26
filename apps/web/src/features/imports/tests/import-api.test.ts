@@ -95,6 +95,32 @@ test("catalog upload preserves the API safe validation message", async () => {
   );
 });
 
+test("catalog upload returns the existing import for a duplicate-content conflict", async () => {
+  globalThis.fetch = async () =>
+    Response.json(
+      {
+        code: "duplicate_import_content",
+        importId: "import_existing",
+        message: "This catalog was already imported. Showing the existing import.",
+        status: "completed",
+      },
+      { status: 409 },
+    );
+
+  const result = await uploadSupplierCatalog(
+    new File(["supplier_sku,title,price,currency\\nSKU-1,Trail Shoe,89.99,USD\\n"], "supplier.csv", {
+      type: "text/csv",
+    }),
+  );
+
+  assert.deepEqual(result, {
+    id: "import_existing",
+    kind: "duplicate",
+    message: "This catalog was already imported. Showing the existing import.",
+    status: "completed",
+  });
+});
+
 test("import detail distinguishes network failure and abort", async () => {
   globalThis.fetch = async () => {
     throw new TypeError("connection refused");

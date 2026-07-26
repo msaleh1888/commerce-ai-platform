@@ -243,6 +243,35 @@ def test_catalog_manager_upload_creates_one_queued_import_with_an_outbox_record(
     assert outbox.status == "pending"
 
 
+def test_exact_same_tenant_upload_returns_existing_import_without_creating_new_durable_work() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    _login(client)
+    upload = {
+        "file": (
+            "northstar-products.csv",
+            b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
+            "text/csv",
+        )
+    }
+
+    created = client.post("/imports", files=upload)
+    replay = client.post("/imports", files=upload)
+
+    assert created.status_code == 202
+    assert replay.status_code == 409
+    assert replay.json() == {
+        "code": "duplicate_import_content",
+        "message": "This catalog was already imported. Showing the existing import.",
+        "importId": created.json()["id"],
+        "status": "queued",
+    }
+    assert len(session.scalars(select(import_models.CatalogImportModel)).all()) == 1
+    assert len(session.scalars(select(import_models.ImportArtifactModel)).all()) == 1
+    assert len(session.scalars(select(import_models.ImportLifecycleAuditEventModel)).all()) == 1
+    assert len(session.scalars(select(import_models.ImportDispatchOutboxModel)).all()) == 1
+
+
 def test_import_detail_returns_a_bounded_keyset_product_page() -> None:
     client, session = _client()
     _seed_identity(session)

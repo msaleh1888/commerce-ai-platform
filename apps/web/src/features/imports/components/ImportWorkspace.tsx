@@ -55,6 +55,7 @@ export function ImportWorkspace() {
   );
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [refreshSequence, setRefreshSequence] = useState(0);
   const requestGeneration = useRef(0);
   const activeDetailRequest = useRef<AbortController | null>(null);
@@ -121,10 +122,15 @@ export function ImportWorkspace() {
     requestGeneration.current += 1;
     setUploading(true);
     setUploadError(null);
+    setUploadNotice(null);
     try {
-      const created = await uploadSupplierCatalog(file);
-      setSelectedImportId(created.id);
-      updateImportUrl(created.id);
+      const result = await uploadSupplierCatalog(file);
+      setSelectedImportId(result.id);
+      updateImportUrl(result.id);
+      setRefreshSequence((sequence) => sequence + 1);
+      if (result.kind === "duplicate") {
+        setUploadNotice(result.message);
+      }
     } catch (error) {
       if (error instanceof ApiClientError && error.kind === "unauthenticated") {
         router.replace("/sign-in?returnTo=%2Fimports");
@@ -176,6 +182,7 @@ export function ImportWorkspace() {
           <p className="text-sm text-text-muted">Your role can inspect imports but cannot create them.</p>
         )}
         {uploadError && <p className="mt-3 text-sm text-status-failed">{uploadError}</p>}
+        {uploadNotice && <p className="mt-3 text-sm text-status-ready">{uploadNotice}</p>}
       </Panel>
       <ImportStateView
         onFirstPage={selectedImportId && afterRow ? () => updateImportUrl(selectedImportId) : undefined}
