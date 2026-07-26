@@ -23,6 +23,7 @@ from commerce_ai_api.modules.catalog_ingestion.application.dtos import (
 )
 from commerce_ai_api.modules.catalog_ingestion.application.contracts import UnitOfWork
 from commerce_ai_api.modules.catalog_ingestion.application.errors import (
+    DuplicateImportContentError,
     ImportProcessingLeaseActiveError,
     ImportProcessingTransientError,
     InvalidImportContentError,
@@ -179,6 +180,9 @@ class CreateImport:
                 operation_id=operation_id,
                 correlation_id=command.correlation_id,
             )
+
+        if not reservation.is_new and reservation.status != ImportStatus.CREATED:
+            raise DuplicateImportContentError(import_id=reservation.import_id, status=reservation.status)
 
         try:
             stored_artifact = self._artifact_storage.recover_original(

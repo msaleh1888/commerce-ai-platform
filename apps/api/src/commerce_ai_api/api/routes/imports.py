@@ -10,6 +10,7 @@ from commerce_ai_api.api.dependencies.auth import require_capability
 from commerce_ai_api.core.import_wiring import build_create_import, build_get_import_detail
 from commerce_ai_api.modules.catalog_ingestion.application.dtos import CreateImportCommand
 from commerce_ai_api.modules.catalog_ingestion.application.errors import (
+    DuplicateImportContentError,
     InvalidImportContentError,
     UnsupportedImportMediaTypeError,
 )
@@ -58,6 +59,16 @@ async def create_import(
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={"code": "invalid_import_content", "message": str(error)},
+        )
+    except DuplicateImportContentError as error:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "code": "duplicate_import_content",
+                "message": "This catalog was already imported. Showing the existing import.",
+                "importId": error.import_id,
+                "status": error.status,
+            },
         )
 
     return {"id": result.import_id, "tenantId": result.tenant_id, "status": result.status}

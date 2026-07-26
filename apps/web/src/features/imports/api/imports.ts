@@ -1,14 +1,26 @@
-import { requestJson } from "@/lib/api-client";
+import { ApiClientError, requestJson } from "@/lib/api-client";
 
 import { decodeImportDetail, type ImportDetail } from "../schemas/view-model";
 
-export async function uploadSupplierCatalog(file: File): Promise<{ id: string; tenantId: string; status: string }> {
+export type CatalogUploadResult =
+  | { readonly id: string; readonly kind: "created"; readonly status: string; readonly tenantId: string }
+  | { readonly id: string; readonly kind: "duplicate"; readonly message: string; readonly status: ImportDetail["status"] };
+
+export async function uploadSupplierCatalog(file: File): Promise<CatalogUploadResult> {
   const body = new FormData();
   body.append("file", normalizeCatalogUploadFile(file));
-  return requestJson("/imports", {
-    body,
-    method: "POST",
-  }, decodeCreatedImport);
+  try {
+    const created = await requestJson("/imports", {
+      body,
+      method: "POST",
+    }, decodeCreatedImport);
+    return { ...created, kind: "created" };
+  } catch (error) {
+    if (error instanceof ApiClientError && error.kind === "conflict") {
+      return decodeDuplicateImport(error);
+    }
+    throw error;
+  }
 }
 
 function normalizeCatalogUploadFile(file: File): File {
@@ -45,4 +57,25 @@ function decodeCreatedImport(value: unknown): { id: string; tenantId: string; st
     throw new Error("Invalid import creation response.");
   }
   return { id: value.id, tenantId: value.tenantId, status: value.status };
+}
+
+function decodeDuplicateImport(error: ApiClientError): CatalogUploadResult {
+  const body = error.body;
+  const statuses: readonly ImportDetail["status"][] = ["queued", "processing", "completed", "failed", "partial"];
+  if (
+    body === null ||
+    body.code !== "duplicate_import_content" ||
+    typeof body.importId !== "string" ||
+    typeof body.message !== "string" ||
+    typeof body.status !== "string" ||
+    !statuses.includes(body.status as ImportDetail["status"])
+  ) {
+    throw new ApiClientError("The API returned an invalid duplicate import response.", "invalid_response", error.status);
+  }
+  return {
+    id: body.importId,
+    kind: "duplicate",
+    message: body.message,
+    status: body.status as ImportDetail["status"],
+  };
 }

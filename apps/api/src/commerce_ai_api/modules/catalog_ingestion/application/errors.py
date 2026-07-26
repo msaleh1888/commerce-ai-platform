@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from commerce_ai_api.modules.catalog_ingestion.domain.status import ImportStatus
+
 
 class UnsupportedImportMediaTypeError(Exception):
     """Raised when an upload is outside the approved M3 intake media types."""
@@ -7,6 +9,15 @@ class UnsupportedImportMediaTypeError(Exception):
 
 class InvalidImportContentError(Exception):
     """Raised when bytes violate the approved M3 intake contract."""
+
+
+class DuplicateImportContentError(Exception):
+    """Raised when a tenant replays catalog content that already has a durable import."""
+
+    def __init__(self, *, import_id: str, status: ImportStatus) -> None:
+        self.import_id = import_id
+        self.status = status
+        super().__init__(import_id)
 
 
 class ImportProcessingLeaseActiveError(Exception):

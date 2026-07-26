@@ -27,6 +27,7 @@ class ImportCreatedDTO:
 class ImportReservationDTO:
     import_id: str
     tenant_id: str
+    status: ImportStatus
     artifact_key: str
     operation_id: str
     correlation_id: str
