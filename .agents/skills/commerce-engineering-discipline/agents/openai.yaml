@@ -1,0 +1,4 @@
+interface:
+  display_name: "Commerce Engineering Discipline"
+  short_description: "Require explicit approval, evidence, root-cause fixes, and customer validation."
+  default_prompt: "Apply the commerce engineering discipline before interpreting this repository request."

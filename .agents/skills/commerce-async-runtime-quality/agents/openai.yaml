@@ -1,0 +1,4 @@
+interface:
+  display_name: "Commerce Async Runtime Quality"
+  short_description: "Require real runtime delivery proof for asynchronous workflows."
+  default_prompt: "Apply async runtime quality gates before changing this cross-process workflow."

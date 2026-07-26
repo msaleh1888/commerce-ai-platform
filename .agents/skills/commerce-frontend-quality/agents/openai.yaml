@@ -1,0 +1,4 @@
+interface:
+  display_name: "Commerce Frontend Quality"
+  short_description: "Require state contracts and customer-observed browser quality gates."
+  default_prompt: "Apply the commerce frontend quality gates before changing a visible workflow."
