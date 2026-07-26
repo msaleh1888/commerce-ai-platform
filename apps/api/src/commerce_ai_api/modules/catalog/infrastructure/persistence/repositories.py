@@ -3,10 +3,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from commerce_ai_api.modules.catalog.application.dtos import (
+    LexicalDocumentMatchDTO,
+    LexicalDocumentPageDTO,
+    LexicalDocumentQuery,
     ProductBrowserItemDTO,
     ProductBrowserPageDTO,
     ProductDetailDTO,
@@ -52,7 +55,6 @@ class SupplierProductRepository:
                 )
             )
             return
-
         existing.supplier_sku = command.supplier_sku
         existing.title = command.title
         existing.brand = command.brand
@@ -65,49 +67,33 @@ class SupplierProductRepository:
         existing.provenance = command.provenance
         existing.updated_at = now
 
-    def list_for_import(
-        self,
-        *,
-        tenant_id: str,
-        import_id: str,
-        after_row: int | None,
-        limit: int,
-    ) -> SupplierProductPageDTO:
-        statement = select(SupplierProductModel).where(
-            SupplierProductModel.tenant_id == tenant_id,
-            SupplierProductModel.import_id == import_id,
-        )
+    def list_for_import(self, *, tenant_id: str, import_id: str, after_row: int | None, limit: int) -> SupplierProductPageDTO:
+        statement = select(SupplierProductModel).where(SupplierProductModel.tenant_id == tenant_id, SupplierProductModel.import_id == import_id)
         if after_row is not None:
             statement = statement.where(SupplierProductModel.source_row_number > after_row)
-        products = self._session.scalars(
-            statement
-            .order_by(SupplierProductModel.source_row_number)
-            .limit(limit + 1)
-        ).all()
-        has_next_page = len(products) > limit
+        products = self._session.scalars(statement.order_by(SupplierProductModel.source_row_number).limit(limit + 1)).all()
         page_products = products[:limit]
-        items = tuple(
-            SupplierProductViewDTO(
-                id=product.id,
-                tenant_id=product.tenant_id,
-                import_id=product.import_id,
-                source_row_number=product.source_row_number,
-                supplier_sku=product.supplier_sku,
-                title=product.title,
-                brand=product.brand,
-                category=product.category,
-                price=str(product.price),
-                currency=product.currency,
-                gtin=product.gtin,
-                manufacturer_part_number=product.manufacturer_part_number,
-                raw_source=product.raw_source,
-                provenance=product.provenance,
-            )
-            for product in page_products
-        )
         return SupplierProductPageDTO(
-            items=items,
-            next_after_row=page_products[-1].source_row_number if has_next_page else None,
+            items=tuple(
+                SupplierProductViewDTO(
+                    id=product.id,
+                    tenant_id=product.tenant_id,
+                    import_id=product.import_id,
+                    source_row_number=product.source_row_number,
+                    supplier_sku=product.supplier_sku,
+                    title=product.title,
+                    brand=product.brand,
+                    category=product.category,
+                    price=str(product.price),
+                    currency=product.currency,
+                    gtin=product.gtin,
+                    manufacturer_part_number=product.manufacturer_part_number,
+                    raw_source=product.raw_source,
+                    provenance=product.provenance,
+                )
+                for product in page_products
+            ),
+            next_after_row=page_products[-1].source_row_number if len(products) > limit else None,
             limit=limit,
         )
 
@@ -165,6 +151,90 @@ class SupplierProductRepository:
             created_at=product.created_at,
             updated_at=product.updated_at,
         )
+    def search(self, query: LexicalDocumentQuery) -> LexicalDocumentPageDTO:
+        result = self._session.execute(
+            text(
+                """
+                WITH lexical_query AS (SELECT plainto_tsquery('simple', :normalized_query) AS tsq),
+                ranked AS (
+                    SELECT p.id AS product_id, p.title, p.supplier_sku, p.brand, p.category, p.price, p.currency,
+                           p.import_id, p.source_row_number,
+                           ts_rank_cd((
+                               setweight(to_tsvector('simple', coalesce(p.title, '')), 'A') ||
+                               setweight(to_tsvector('simple', coalesce(p.supplier_sku, '')), 'A') ||
+                               setweight(to_tsvector('simple', coalesce(p.gtin, '')), 'A') ||
+                               setweight(to_tsvector('simple', coalesce(p.manufacturer_part_number, '')), 'A') ||
+                               setweight(to_tsvector('simple', coalesce(p.brand, '')), 'B') ||
+                               setweight(to_tsvector('simple', coalesce(p.category, '')), 'C')
+                           ), q.tsq) AS score,
+                           to_tsvector('simple', coalesce(p.title, '')) @@ q.tsq AS matched_title,
+                           to_tsvector('simple', coalesce(p.supplier_sku, '')) @@ q.tsq AS matched_supplier_sku,
+                           to_tsvector('simple', coalesce(p.gtin, '')) @@ q.tsq AS matched_gtin,
+                           to_tsvector('simple', coalesce(p.manufacturer_part_number, '')) @@ q.tsq AS matched_mpn,
+                           to_tsvector('simple', coalesce(p.brand, '')) @@ q.tsq AS matched_brand,
+                           to_tsvector('simple', coalesce(p.category, '')) @@ q.tsq AS matched_category
+                    FROM supplier_products p
+                    CROSS JOIN lexical_query q
+                    WHERE p.tenant_id = :tenant_id
+                      AND p.updated_at <= :as_of
+                      AND (
+                          setweight(to_tsvector('simple', coalesce(p.title, '')), 'A') ||
+                          setweight(to_tsvector('simple', coalesce(p.supplier_sku, '')), 'A') ||
+                          setweight(to_tsvector('simple', coalesce(p.gtin, '')), 'A') ||
+                          setweight(to_tsvector('simple', coalesce(p.manufacturer_part_number, '')), 'A') ||
+                          setweight(to_tsvector('simple', coalesce(p.brand, '')), 'B') ||
+                          setweight(to_tsvector('simple', coalesce(p.category, '')), 'C')
+                      ) @@ q.tsq
+                )
+                SELECT * FROM ranked
+                WHERE CAST(:cursor_rank AS real) IS NULL
+                   OR score < CAST(:cursor_rank AS real)
+                   OR (score = CAST(:cursor_rank AS real) AND product_id > CAST(:cursor_product_id AS varchar))
+                ORDER BY score DESC, product_id ASC
+                LIMIT :limit_plus_one
+                """
+            ),
+            {
+                "tenant_id": query.tenant_id,
+                "normalized_query": query.normalized_query,
+                "as_of": query.as_of,
+                "cursor_rank": query.cursor_rank,
+                "cursor_product_id": query.cursor_product_id,
+                "limit_plus_one": query.limit + 1,
+            },
+        )
+        rows = result.mappings().all()
+        return LexicalDocumentPageDTO(
+            items=tuple(_to_lexical_match(row) for row in rows[: query.limit]),
+            has_next_page=len(rows) > query.limit,
+        )
+
+
+def _to_lexical_match(row) -> LexicalDocumentMatchDTO:
+    matched_fields = []
+    for key, label in (
+        ("matched_title", "title"),
+        ("matched_supplier_sku", "supplierSku"),
+        ("matched_gtin", "gtin"),
+        ("matched_mpn", "manufacturerPartNumber"),
+        ("matched_brand", "brand"),
+        ("matched_category", "category"),
+    ):
+        if row[key]:
+            matched_fields.append(label)
+    return LexicalDocumentMatchDTO(
+        product_id=row["product_id"],
+        title=row["title"],
+        supplier_sku=row["supplier_sku"],
+        brand=row["brand"],
+        category=row["category"],
+        price=row["price"],
+        currency=row["currency"],
+        import_id=row["import_id"],
+        source_row_number=row["source_row_number"],
+        score=float(row["score"]),
+        matched_fields=tuple(matched_fields),
+    )
 
 
 def _to_browser_item(product: SupplierProductModel) -> ProductBrowserItemDTO:

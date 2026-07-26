@@ -22,7 +22,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "python -m uvicorn commerce_ai_api.main:app --reload --host 0.0.0.0 --port 8000",
+      command: "python -m uvicorn commerce_ai_api.main:app --host 0.0.0.0 --port 8000",
       cwd: path.resolve(process.cwd(), "..", ".."),
       env: {
         COMMERCE_AI_DATABASE_URL: "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai",

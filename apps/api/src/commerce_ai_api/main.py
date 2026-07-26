@@ -8,6 +8,7 @@ from commerce_ai_api.api.routes.health import router as health_router
 from commerce_ai_api.api.routes.imports import router as imports_router
 from commerce_ai_api.api.routes.products import router as products_router
 from commerce_ai_api.api.routes.readiness import router as readiness_router
+from commerce_ai_api.api.routes.search import router as search_router
 from commerce_ai_api.core.config import get_settings
 from commerce_ai_api.db.session import dispose_database_runtime
 from commerce_ai_api.db.model_registry import load_persistence_models
@@ -37,6 +38,7 @@ def create_app() -> FastAPI:
     app.include_router(imports_router)
     app.include_router(products_router)
     app.include_router(readiness_router)
+    app.include_router(search_router)
     return app
 
 
