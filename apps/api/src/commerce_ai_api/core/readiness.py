@@ -1,18 +1,15 @@
 from collections.abc import Callable
 
 from redis import Redis
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from commerce_ai_api.core.config import Settings
+from commerce_ai_api.db.session import get_database_runtime
 
 
 def check_database(settings: Settings) -> None:
-    engine = create_engine(settings.database_url, pool_pre_ping=True)
-    try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-    finally:
-        engine.dispose()
+    with get_database_runtime().connection() as connection:
+        connection.execute(text("SELECT 1"))
 
 
 def check_redis(settings: Settings) -> None:

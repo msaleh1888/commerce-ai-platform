@@ -6,7 +6,7 @@ from collections.abc import Iterator
 
 from sqlalchemy.orm import Session
 
-from commerce_ai_api.db.session import SqlAlchemyUnitOfWork, create_session_factory
+from commerce_ai_api.db.session import SqlAlchemyUnitOfWork, get_database_runtime
 from commerce_ai_api.modules.identity.application.use_cases import (
     BuildSafeSessionView,
     Login,
@@ -20,8 +20,7 @@ from commerce_ai_api.modules.tenancy.infrastructure.persistence.repositories imp
 
 
 def get_db_session() -> Iterator[Session]:
-    session_factory = create_session_factory()
-    with session_factory() as session:
+    with get_database_runtime().session() as session:
         yield session
 
 

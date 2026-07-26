@@ -13,7 +13,6 @@ Worker configuration is loaded from environment variables with the `COMMERCE_AI_
 | `COMMERCE_AI_WORKER_ENVIRONMENT` | `local` | Environment label included in health output. |
 | `COMMERCE_AI_WORKER_BROKER_URL` | `redis://localhost:6379/0` | Celery broker URL. |
 | `COMMERCE_AI_WORKER_RESULT_BACKEND` | `redis://localhost:6379/1` | Celery result backend URL. |
-| `COMMERCE_AI_WORKER_TASK_DEFAULT_QUEUE` | `commerce_ai` | Default queue name. |
 | `COMMERCE_AI_WORKER_TASK_ALWAYS_EAGER` | `false` | Run tasks inline for local smoke tests. |
 
 ## Install

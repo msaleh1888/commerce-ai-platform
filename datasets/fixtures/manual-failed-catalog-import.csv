@@ -1,0 +1,2 @@
+supplier_sku,title,brand,category,price,currency,gtin,mpn
+SKU-M3-FAILED-001,Invalid Price Product,Northstar,Footwear,not-a-price,USD,1234567890999,MPN-M3-FAILED-001

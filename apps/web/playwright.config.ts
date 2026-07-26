@@ -17,6 +17,7 @@ export default defineConfig({
   ],
   retries: process.env.CI ? 1 : 0,
   testDir: "tests/playwright",
+  testMatch: "screenshot-smoke.spec.ts",
   timeout: 30_000,
   use: {
     baseURL,

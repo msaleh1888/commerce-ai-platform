@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, UserCircle } from "lucide-react";
+import { LogOut, Menu } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Drawer } from "@/components/ui/Drawer";
@@ -17,6 +17,7 @@ type AppShellProps = {
   processingIndicator: ShellProcessingIndicator;
   session: ShellSessionView;
   sessionMode: "authenticated" | "demo";
+  onSignOut: () => void;
 };
 
 const roleLabel: Record<ShellRole, string> = {
@@ -36,7 +37,7 @@ const indicatorTone: Record<ShellProcessingIndicator["status"], "processing" | "
   partial_success: "review",
 };
 
-export function AppShell({ children, processingIndicator, session, sessionMode }: AppShellProps) {
+export function AppShell({ children, onSignOut, processingIndicator, session, sessionMode }: AppShellProps) {
   const pathname = usePathname();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -58,6 +59,7 @@ export function AppShell({ children, processingIndicator, session, sessionMode }
             processingIndicator={processingIndicator}
             session={session}
             sessionMode={sessionMode}
+            onSignOut={onSignOut}
           />
           <main className="min-w-0 overflow-x-hidden px-4 py-5 sm:px-6 lg:px-8" id="main-workspace" tabIndex={-1}>
             {children}
@@ -82,11 +84,13 @@ function ShellTopBar({
   processingIndicator,
   session,
   sessionMode,
+  onSignOut,
 }: {
   onOpenMobileNav: () => void;
   processingIndicator: ShellProcessingIndicator;
   session: ShellSessionView;
   sessionMode: "authenticated" | "demo";
+  onSignOut: () => void;
 }) {
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-surface-raised/95 backdrop-blur">
@@ -111,9 +115,7 @@ function ShellTopBar({
           <p className="truncate text-sm font-semibold text-text-primary">{session.activeTenant.name}</p>
           <p className="truncate text-xs text-text-muted">{roleLabel[session.role]}</p>
         </div>
-        <span className="hidden size-9 shrink-0 items-center justify-center text-text-secondary sm:inline-flex" title={session.actor.name}>
-          <UserCircle aria-hidden="true" size={18} />
-        </span>
+        <IconButton aria-label={`Sign out ${session.actor.name}`} icon={<LogOut size={17} />} onClick={onSignOut} variant="ghost" />
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 xl:hidden">
         <StatusBadge className="shrink-0" tone={indicatorTone[processingIndicator.status]}>
