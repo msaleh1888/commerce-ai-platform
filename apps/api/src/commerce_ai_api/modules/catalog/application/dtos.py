@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 
@@ -44,3 +45,43 @@ class SupplierProductPageDTO:
     items: tuple[SupplierProductViewDTO, ...]
     next_after_row: int | None
     limit: int
+
+
+@dataclass(frozen=True)
+class ProductBrowserItemDTO:
+    id: str
+    title: str
+    supplier_sku: str
+    brand: str | None
+    category: str | None
+    price: Decimal
+    currency: str
+    import_id: str
+    source_row_number: int
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ProductBrowserPageDTO:
+    items: tuple[ProductBrowserItemDTO, ...]
+    has_next_page: bool
+    limit: int
+
+
+@dataclass(frozen=True)
+class ProductDetailDTO:
+    id: str
+    title: str
+    supplier_sku: str
+    brand: str | None
+    category: str | None
+    price: Decimal
+    currency: str
+    gtin: str | None
+    manufacturer_part_number: str | None
+    import_id: str
+    source_row_number: int
+    raw_source: dict[str, str]
+    provenance: dict[str, str | int]
+    created_at: datetime
+    updated_at: datetime
