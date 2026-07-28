@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -12,45 +11,71 @@ import { useCurrentSession } from "@/lib/auth";
 import { searchProducts } from "../api";
 import type { SearchResponse, SearchResultItem } from "../schemas/view-model";
 import {
+  applySearchFailure,
   beginSearchRequest,
-  failSearchRequest,
-  searchErrorToIntent,
+  routeStateIdentity,
+  routeStateShouldLoad,
   searchIdleState,
   toSearchReadyState,
   type SearchFeatureState,
 } from "../state/search-state";
 
-function errorMessage(error: unknown): string {
-  const intent = searchErrorToIntent(error);
-  if (intent.kind === "show_error") return intent.message;
-  return "Your session has expired. Sign in again.";
-}
-
 export function SearchWorkspace() {
   const { session } = useCurrentSession();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialQuery = searchParams.get("q") ?? "";
-  const initialCursor = searchParams.get("cursor");
+  const routeQuery = searchParams.get("q") ?? "";
+  const routeCursor = searchParams.get("cursor");
   const [state, setState] = useState<SearchFeatureState>(() =>
     searchIdleState(session.allowedCapabilities, session.activeTenant.id),
   );
-  const [inputValue, setInputValue] = useState(initialQuery);
+  const [inputValue, setInputValue] = useState(routeQuery);
+  const stateRef = useRef(state);
   const requestGeneration = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
+  const renderedRouteState = useRef<string | null>(null);
+  const loadingRouteState = useRef<string | null>(null);
   const canSearch = session.allowedCapabilities.includes("catalog.product:read");
 
   useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    renderedRouteState.current = null;
+    loadingRouteState.current = null;
     activeRequest.current?.abort();
     requestGeneration.current += 1;
-    setState(searchIdleState(session.allowedCapabilities, session.activeTenant.id, state));
+    setState((current) => searchIdleState(session.allowedCapabilities, session.activeTenant.id, current));
   }, [session.activeTenant.id, session.allowedCapabilities]);
 
   useEffect(() => {
-    if (initialQuery.trim()) {
-      void runSearch(initialQuery, initialCursor, "initial");
+    setInputValue(routeQuery);
+    const routeIdentity = routeStateIdentity(routeQuery, routeCursor);
+    if (!routeIdentity) {
+      activeRequest.current?.abort();
+      requestGeneration.current += 1;
+      renderedRouteState.current = null;
+      loadingRouteState.current = null;
+      setState(searchIdleState(session.allowedCapabilities, session.activeTenant.id));
+      return;
     }
-  }, []);
+    if (
+      canSearch &&
+      routeStateShouldLoad({ query: routeQuery, cursor: routeCursor }, renderedRouteState.current) &&
+      routeIdentity !== loadingRouteState.current
+    ) {
+      loadingRouteState.current = routeIdentity;
+      const current = stateRef.current;
+      const reason =
+        current.kind === "ready" || current.kind === "zero_results"
+          ? routeCursor
+            ? "paging"
+            : "changed_query"
+          : "initial";
+      void runSearch(routeQuery, routeCursor, reason, false);
+    }
+  }, [canSearch, routeCursor, routeQuery, session.activeTenant.id, session.allowedCapabilities]);
 
   function updateSearchUrl(query: string, cursor: string | null) {
     const params = new URLSearchParams();
@@ -59,8 +84,14 @@ export function SearchWorkspace() {
     router.replace(`/search?${params.toString()}`);
   }
 
-  async function runSearch(query: string, cursor: string | null, reason: "initial" | "changed_query" | "paging") {
+  async function runSearch(
+    query: string,
+    cursor: string | null,
+    reason: "initial" | "changed_query" | "paging",
+    updateUrl = true,
+  ) {
     if (!canSearch || !query.trim()) return;
+    const routeIdentity = routeStateIdentity(query, cursor);
     const generation = requestGeneration.current + 1;
     requestGeneration.current = generation;
     activeRequest.current?.abort();
@@ -71,15 +102,21 @@ export function SearchWorkspace() {
       const response = await searchProducts({ query, cursor, limit: 20, signal: controller.signal });
       if (requestGeneration.current !== generation) return;
       setState({ ...toSearchReadyState(response, cursor), tenantId: session.activeTenant.id });
-      updateSearchUrl(response.query.submitted, cursor);
+      renderedRouteState.current = routeIdentity;
+      loadingRouteState.current = null;
+      if (updateUrl) updateSearchUrl(response.query.submitted, cursor);
     } catch (error) {
       if (error instanceof ApiClientError && error.kind === "aborted") return;
-      if (searchErrorToIntent(error).kind === "redirect_to_sign_in") {
-        router.replace("/sign-in?returnTo=%2Fsearch");
-        return;
-      }
       if (requestGeneration.current === generation) {
-        setState((current) => failSearchRequest(current, errorMessage(error)));
+        setState((current) => {
+          const failure = applySearchFailure(current, error);
+          if (failure.kind === "redirect_to_sign_in") {
+            router.replace("/sign-in?returnTo=%2Fsearch");
+            return searchIdleState(session.allowedCapabilities, session.activeTenant.id);
+          }
+          return failure.state;
+        });
+        loadingRouteState.current = null;
       }
     } finally {
       if (requestGeneration.current === generation) activeRequest.current = null;
@@ -124,7 +161,9 @@ export function SearchWorkspace() {
             : undefined
         }
         onRetry={
-          (state.kind === "ready" || state.kind === "zero_results") && state.refresh === "failed"
+          state.kind === "blocking_error"
+            ? () => runSearch(state.query, null, "initial")
+            : (state.kind === "ready" || state.kind === "zero_results") && state.refresh === "failed"
             ? () => runSearch(state.query.submitted, state.requestedCursor, state.requestedCursor ? "paging" : "changed_query")
             : undefined
         }
@@ -153,7 +192,16 @@ export function SearchStateView({
     return <Panel title="Searching"><p className="text-sm text-text-muted">Loading lexical results.</p></Panel>;
   }
   if (state.kind === "blocking_error") {
-    return <Panel title="Search unavailable"><p className="text-sm text-status-failed">{state.message}</p></Panel>;
+    return (
+      <Panel title="Search unavailable">
+        <p className="text-sm text-status-failed">{state.message}</p>
+        {onRetry && (
+          <div className="mt-3 flex justify-end border-t border-border pt-3">
+            <Button onClick={onRetry} type="button" variant="secondary">Retry</Button>
+          </div>
+        )}
+      </Panel>
+    );
   }
 
   return (
@@ -192,9 +240,7 @@ function SearchResultsTable({ items }: { readonly items: readonly SearchResultIt
             <tr className="border-b border-border align-top last:border-0" key={item.productId}>
               <td className="py-3 pr-3">{item.position}</td>
               <td className="py-3 pr-3">
-                <Link className="font-medium text-accent-deep hover:underline" href={`/products/${item.productId}`}>
-                  {item.title}
-                </Link>
+                <p className="font-medium text-text-primary">{item.title}</p>
                 <p className="text-xs text-text-muted">{[item.brand, item.category].filter(Boolean).join(" / ")}</p>
               </td>
               <td className="py-3 pr-3 font-mono text-xs">{item.supplierSku}</td>

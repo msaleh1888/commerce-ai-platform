@@ -82,15 +82,56 @@ export function restartSearchFromFirstPage(current: SearchFeatureState): SearchF
   return current;
 }
 
-export function searchErrorToIntent(error: unknown): { readonly kind: "redirect_to_sign_in" } | { readonly kind: "show_error"; readonly message: string } {
+export type SearchFailureIntent =
+  | { readonly kind: "unauthenticated" }
+  | { readonly kind: "forbidden"; readonly message: string }
+  | { readonly kind: "general_failure"; readonly message: string };
+
+export function searchErrorToIntent(error: unknown): SearchFailureIntent {
   if (error instanceof ApiClientError && error.kind === "unauthenticated") {
-    return { kind: "redirect_to_sign_in" };
+    return { kind: "unauthenticated" };
   }
   if (error instanceof ApiClientError && error.kind === "forbidden") {
-    return { kind: "show_error", message: "You do not have permission to search supplier products." };
+    return { kind: "forbidden", message: "You do not have permission to search supplier products." };
   }
   if (error instanceof ApiClientError && error.kind === "validation") {
-    return { kind: "show_error", message: error.message };
+    return { kind: "general_failure", message: error.message };
   }
-  return { kind: "show_error", message: "Search results could not be loaded." };
+  return { kind: "general_failure", message: "Search results could not be loaded." };
+}
+
+export function applySearchFailure(
+  current: SearchFeatureState,
+  error: unknown,
+): { readonly kind: "redirect_to_sign_in" } | { readonly kind: "state"; readonly state: SearchFeatureState } {
+  const intent = searchErrorToIntent(error);
+  if (intent.kind === "unauthenticated") {
+    return { kind: "redirect_to_sign_in" };
+  }
+  if (intent.kind === "forbidden") {
+    return {
+      kind: "state",
+      state: {
+        kind: "permission_denied",
+        tenantId: current.tenantId,
+        message: intent.message,
+      },
+    };
+  }
+  return { kind: "state", state: failSearchRequest(current, intent.message) };
+}
+
+export type SearchRouteState = {
+  readonly query: string;
+  readonly cursor: string | null;
+};
+
+export function routeStateIdentity(query: string, cursor: string | null): string | null {
+  if (!query.trim()) return null;
+  return JSON.stringify({ query, cursor: cursor || null });
+}
+
+export function routeStateShouldLoad(routeState: SearchRouteState, lastRenderedIdentity: string | null): boolean {
+  const nextIdentity = routeStateIdentity(routeState.query, routeState.cursor);
+  return nextIdentity !== null && nextIdentity !== lastRenderedIdentity;
 }

@@ -46,7 +46,7 @@ test("customer searches imported supplier products with lexical evidence and ten
   await page.getByLabel("Product query").fill(`MPN-M4-SEARCH-${suffix}`);
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText(`SKU-M4-SEARCH-${suffix}`, { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: `Search Trail Shoe ${suffix}` })).toHaveAttribute("href", /\/products\/supplier_product_/);
+  await expect(page.getByText(`Search Trail Shoe ${suffix}`, { exact: true })).toBeVisible();
   await testInfo.attach(`search-ready-${testInfo.project.name}`, {
     body: await page.screenshot({ fullPage: true }),
     contentType: "image/png",

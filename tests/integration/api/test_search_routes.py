@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from commerce_ai_api.api.dependencies.auth import get_db_session
-from commerce_ai_api.api.routes.search import search_products_use_case
+from commerce_ai_api.api.routes.search import router as search_router, search_products_use_case
+from commerce_ai_api.api.schemas.search import SearchProductsResponse
 from commerce_ai_api.db.base import Base
 from commerce_ai_api.main import create_app
 from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentMatchDTO, LexicalDocumentPageDTO
@@ -141,8 +142,27 @@ def test_authorized_search_returns_lexical_results_for_active_tenant() -> None:
         "importId": "import_1",
         "sourceRowNumber": 5,
     }
+    assert set(body["items"][0]) == {
+        "productId",
+        "position",
+        "title",
+        "supplierSku",
+        "brand",
+        "category",
+        "price",
+        "currency",
+        "score",
+        "matchedFields",
+        "importId",
+        "sourceRowNumber",
+    }
     assert "tenantId" not in body["items"][0]
+    assert "rawSource" not in body["items"][0]
+    assert "provenance" not in body["items"][0]
+    assert "_sa_instance_state" not in body["items"][0]
     assert reader.queries[0].tenant_id == "tenant_northstar"
+    route = next(route for route in search_router.routes if getattr(route, "path", None) == "/search/products")
+    assert getattr(route, "response_model", None) is SearchProductsResponse
 
 
 def test_search_returns_zero_results_without_cross_tenant_leak() -> None:

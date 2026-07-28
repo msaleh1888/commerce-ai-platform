@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
+import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,6 +19,8 @@ from commerce_ai_api.modules.retrieval.application.errors import InvalidSearchCu
 
 _CONFIG_ID = "lexical_postgres_fts_v1"
 _CONFIG_VERSION = "2026-07-26"
+_CURSOR_KEYS = frozenset({"v", "queryHash", "configId", "asOf", "rank", "productId", "position"})
+_BASE64URL_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 @dataclass(frozen=True)
@@ -71,6 +76,7 @@ class _DecodedCursor:
     as_of: datetime
     rank: float
     product_id: str
+    position: int
 
 
 class SearchProducts:
@@ -93,10 +99,12 @@ class SearchProducts:
             as_of = decoded_cursor.as_of
             cursor_rank = decoded_cursor.rank
             cursor_product_id = decoded_cursor.product_id
+            start_position = decoded_cursor.position + 1
         else:
             as_of = self._clock()
             cursor_rank = None
             cursor_product_id = None
+            start_position = 1
 
         page = self._catalog_reader.search(
             LexicalDocumentQuery(
@@ -108,7 +116,7 @@ class SearchProducts:
                 limit=request.limit,
             )
         )
-        items = tuple(_to_result_item(match, position=index + 1) for index, match in enumerate(page.items))
+        items = tuple(_to_result_item(match, position=position) for position, match in enumerate(page.items, start=start_position))
         next_cursor = None
         if page.has_next_page and items:
             last_item = items[-1]
@@ -119,6 +127,7 @@ class SearchProducts:
                     as_of=as_of,
                     rank=last_item.score,
                     product_id=last_item.product_id,
+                    position=last_item.position,
                 )
             )
         return SearchProductsResult(
@@ -167,6 +176,7 @@ def _encode_cursor(cursor: _DecodedCursor) -> str:
         "asOf": cursor.as_of.astimezone(UTC).isoformat(),
         "rank": cursor.rank,
         "productId": cursor.product_id,
+        "position": cursor.position,
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -174,24 +184,49 @@ def _encode_cursor(cursor: _DecodedCursor) -> str:
 
 def _decode_cursor(cursor: str) -> _DecodedCursor:
     try:
+        if not cursor or not _BASE64URL_PATTERN.fullmatch(cursor):
+            raise ValueError
         padded = cursor + ("=" * (-len(cursor) % 4))
-        payload: Any = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
-        if (
-            not isinstance(payload, dict)
-            or payload.get("v") != 1
-            or not isinstance(payload.get("queryHash"), str)
-            or not isinstance(payload.get("configId"), str)
-            or not isinstance(payload.get("asOf"), str)
-            or not isinstance(payload.get("rank"), (int, float))
-            or not isinstance(payload.get("productId"), str)
-        ):
+        raw = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+        payload: Any = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+        if not isinstance(payload, dict) or set(payload) != _CURSOR_KEYS:
+            raise ValueError
+        if payload["v"] != 1:
+            raise ValueError
+        if not isinstance(payload["queryHash"], str) or not payload["queryHash"]:
+            raise ValueError
+        if not isinstance(payload["configId"], str) or not payload["configId"]:
+            raise ValueError
+        if not isinstance(payload["asOf"], str):
+            raise ValueError
+        as_of = datetime.fromisoformat(payload["asOf"])
+        if as_of.tzinfo is None or as_of.utcoffset() != UTC.utcoffset(as_of) or as_of != as_of.astimezone(UTC):
+            raise ValueError
+        if isinstance(payload["rank"], bool) or not isinstance(payload["rank"], (int, float)):
+            raise ValueError
+        rank = float(payload["rank"])
+        if not math.isfinite(rank) or rank < 0:
+            raise ValueError
+        if not isinstance(payload["productId"], str) or not payload["productId"]:
+            raise ValueError
+        if isinstance(payload["position"], bool) or not isinstance(payload["position"], int) or payload["position"] < 1:
             raise ValueError
         return _DecodedCursor(
             query_hash=payload["queryHash"],
             config_id=payload["configId"],
-            as_of=datetime.fromisoformat(payload["asOf"]),
-            rank=float(payload["rank"]),
+            as_of=as_of,
+            rank=rank,
             product_id=payload["productId"],
+            position=payload["position"],
         )
-    except Exception as exc:
+    except (binascii.Error, json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError) as exc:
         raise InvalidSearchCursorError("Search cursor is invalid.") from exc
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise ValueError
+        payload[key] = value
+    return payload

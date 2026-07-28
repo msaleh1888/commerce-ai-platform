@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { delimiter } from "node:path";
 import path from "node:path";
 
 
@@ -36,6 +37,10 @@ export default defineConfig({
         COMMERCE_AI_QDRANT_URL: "http://localhost:6333",
         COMMERCE_AI_REDIS_URL: "redis://localhost:6379/0",
         COMMERCE_AI_WEB_ORIGIN: baseURL,
+        PYTHONPATH: [
+          path.resolve(process.cwd(), "..", "..", "apps", "api", "src"),
+          path.resolve(process.cwd(), "..", "..", "apps", "worker", "src"),
+        ].join(delimiter),
       },
       reuseExistingServer: true,
       timeout: 120_000,

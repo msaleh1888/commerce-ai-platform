@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+import os
 from uuid import uuid4
 
 from sqlalchemy import create_engine, text
@@ -18,15 +19,17 @@ from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.models
 from commerce_ai_api.modules.tenancy.infrastructure.persistence.models import TenantModel
 
 
-_DATABASE_URL = "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai"
 _NOW = datetime(2026, 7, 26, 12, 0, tzinfo=UTC)
 
 
 @contextmanager
 def _postgres_session() -> Iterator[Session]:
     load_persistence_models()
+    database_url = os.environ.get("COMMERCE_AI_TEST_DATABASE_URL")
+    if database_url is None:
+        raise RuntimeError("COMMERCE_AI_TEST_DATABASE_URL is required for PostgreSQL lexical FTS tests.")
     schema_name = f"lexical_test_{uuid4().hex}"
-    engine = create_engine(_DATABASE_URL)
+    engine = create_engine(database_url)
     connection = engine.connect()
     try:
         connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
