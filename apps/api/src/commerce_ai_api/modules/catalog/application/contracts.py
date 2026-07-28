@@ -8,6 +8,7 @@ from commerce_ai_api.modules.catalog.application.dtos import (
     LexicalDocumentQuery,
     ProductBrowserPageDTO,
     ProductDetailDTO,
+    SearchFilterOptionDTO,
     SupplierProductPageDTO,
     UpsertSupplierProductCommand,
 )
@@ -48,4 +49,16 @@ class CatalogProductReader(Protocol):
 
 class CatalogLexicalDocumentReader(Protocol):
     def search(self, query: LexicalDocumentQuery) -> LexicalDocumentPageDTO:
+        ...
+
+
+class CatalogProductFilterOptionReader(Protocol):
+    def suggest_options(
+        self, *, tenant_id: str, field: str, q: str | None, limit: int
+    ) -> tuple[SearchFilterOptionDTO, ...]:
+        ...
+
+
+class CatalogProductFilterOptionReader(Protocol):
+    def suggest_options(self, *, tenant_id: str, field: str, q: str | None, limit: int) -> tuple[SearchFilterOptionDTO, ...]:
         ...

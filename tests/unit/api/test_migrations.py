@@ -27,7 +27,7 @@ def test_runtime_service_urls_are_environment_driven(monkeypatch) -> None:
 def test_alembic_has_single_current_head() -> None:
     script_directory = ScriptDirectory.from_config(get_alembic_config())
 
-    assert script_directory.get_heads() == ["20260726_0015"]
+    assert script_directory.get_heads() == ["20260728_0016"]
 
 
 def test_migrations_validate_without_database_connection() -> None:
@@ -60,3 +60,19 @@ def test_supplier_product_lexical_fts_index_is_in_migration_sql() -> None:
     assert "setweight(to_tsvector('simple', coalesce(manufacturer_part_number, '')), 'A')" in migration_sql
     assert "setweight(to_tsvector('simple', coalesce(brand, '')), 'B')" in migration_sql
     assert "setweight(to_tsvector('simple', coalesce(category, '')), 'C')" in migration_sql
+
+
+def test_supplier_product_filter_indexes_are_in_migration_sql() -> None:
+    output = StringIO()
+    config = get_alembic_config()
+    config.output_buffer = output
+
+    upgrade(config, "head", sql=True)
+
+    migration_sql = output.getvalue()
+    assert "ix_supplier_products_brand_filter_v1" in migration_sql
+    assert "ix_supplier_products_category_filter_v1" in migration_sql
+    assert "ix_supplier_products_currency_price_filter_v1" in migration_sql
+    assert "lower(regexp_replace(btrim(brand), '\\s+', ' ', 'g'))" in migration_sql
+    assert "lower(regexp_replace(btrim(category), '\\s+', ' ', 'g'))" in migration_sql
+    assert "tenant_id, currency, price" in migration_sql

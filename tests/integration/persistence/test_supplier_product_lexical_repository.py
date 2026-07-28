@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from commerce_ai_api.db.base import Base
 from commerce_ai_api.db.model_registry import load_persistence_models
-from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentQuery
+from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentQuery, SupplierProductFilterDTO
 from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel
 from commerce_ai_api.modules.catalog.infrastructure.persistence.repositories import SupplierProductRepository
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.models import CatalogImportModel
@@ -83,6 +83,8 @@ def _product(
     category: str | None = None,
     gtin: str | None = None,
     mpn: str | None = None,
+    price: Decimal = Decimal("89.99"),
+    currency: str = "USD",
     updated_at: datetime = _NOW,
 ) -> SupplierProductModel:
     return SupplierProductModel(
@@ -94,8 +96,8 @@ def _product(
         title=title,
         brand=brand,
         category=category,
-        price=Decimal("89.99"),
-        currency="USD",
+        price=price,
+        currency=currency,
         gtin=gtin,
         manufacturer_part_number=mpn,
         raw_source={"supplier_sku": sku},
@@ -212,3 +214,110 @@ def test_lexical_reader_filters_tenant_ranks_fields_pages_and_honors_snapshot() 
             )
         )
         assert foreign_only.items == ()
+
+
+def test_lexical_reader_applies_filters_in_sql_with_tenant_currency_and_price_boundaries() -> None:
+    with _postgres_session() as session:
+        _seed_tenant(session, "tenant_northstar")
+        _seed_tenant(session, "tenant_acme")
+        session.commit()
+        session.add_all(
+            [
+                _product(
+                    "supplier_product_target",
+                    tenant_id="tenant_northstar",
+                    row=1,
+                    title="Trail Shoe",
+                    sku="NS-TRAIL-USD-8999",
+                    brand=" Northstar   Retail ",
+                    category="Foot   Wear",
+                    price=Decimal("89.99"),
+                    currency="USD",
+                ),
+                _product(
+                    "supplier_product_low_boundary",
+                    tenant_id="tenant_northstar",
+                    row=2,
+                    title="Trail Shoe",
+                    sku="NS-TRAIL-USD-8000",
+                    brand="Northstar Retail",
+                    category="Foot Wear",
+                    price=Decimal("80.00"),
+                    currency="USD",
+                ),
+                _product(
+                    "supplier_product_high_boundary",
+                    tenant_id="tenant_northstar",
+                    row=3,
+                    title="Trail Shoe",
+                    sku="NS-TRAIL-USD-10000",
+                    brand="Northstar Retail",
+                    category="Foot Wear",
+                    price=Decimal("100.00"),
+                    currency="USD",
+                ),
+                _product(
+                    "supplier_product_wrong_currency",
+                    tenant_id="tenant_northstar",
+                    row=4,
+                    title="Trail Shoe",
+                    sku="NS-TRAIL-EUR-8999",
+                    brand="Northstar Retail",
+                    category="Foot Wear",
+                    price=Decimal("89.99"),
+                    currency="EUR",
+                ),
+                _product(
+                    "supplier_product_foreign",
+                    tenant_id="tenant_acme",
+                    row=1,
+                    title="Trail Shoe",
+                    sku="ACME-TRAIL-USD-8999",
+                    brand="Northstar Retail",
+                    category="Foot Wear",
+                    price=Decimal("89.99"),
+                    currency="USD",
+                ),
+            ]
+        )
+        session.commit()
+
+        repository = SupplierProductRepository(session)
+        page = repository.search(
+            LexicalDocumentQuery(
+                tenant_id="tenant_northstar",
+                normalized_query="trail",
+                as_of=_NOW,
+                cursor_rank=None,
+                cursor_product_id=None,
+                limit=20,
+                filters=SupplierProductFilterDTO(
+                    brand_keys=("northstar retail",),
+                    category_keys=("foot wear",),
+                    currency="USD",
+                    min_price=Decimal("80.00"),
+                    max_price=Decimal("100.00"),
+                ),
+            )
+        )
+
+        assert [item.product_id for item in page.items] == [
+            "supplier_product_high_boundary",
+            "supplier_product_low_boundary",
+            "supplier_product_target",
+        ]
+        assert all(item.currency == "USD" for item in page.items)
+        assert all(item.product_id != "supplier_product_foreign" for item in page.items)
+
+        no_cross_currency = repository.search(
+            LexicalDocumentQuery(
+                tenant_id="tenant_northstar",
+                normalized_query="trail",
+                as_of=_NOW,
+                cursor_rank=None,
+                cursor_product_id=None,
+                limit=20,
+                filters=SupplierProductFilterDTO(currency="EUR", min_price=Decimal("80.00"), max_price=Decimal("100.00")),
+            )
+        )
+        assert [item.product_id for item in no_cross_currency.items] == ["supplier_product_wrong_currency"]

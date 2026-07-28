@@ -13,6 +13,7 @@ from commerce_ai_api.modules.catalog.application.dtos import (
     ProductBrowserItemDTO,
     ProductBrowserPageDTO,
     ProductDetailDTO,
+    SearchFilterOptionDTO,
     SupplierProductPageDTO,
     SupplierProductViewDTO,
     UpsertSupplierProductCommand,
@@ -151,6 +152,38 @@ class SupplierProductRepository:
             created_at=product.created_at,
             updated_at=product.updated_at,
         )
+
+    def suggest_options(self, *, tenant_id: str, field: str, q: str | None, limit: int) -> tuple[SearchFilterOptionDTO, ...]:
+        if field not in {"brand", "category", "currency"}:
+            raise ValueError("Unsupported supplier product filter field.")
+        normalized_expression = "currency" if field == "currency" else f"lower(regexp_replace(btrim({field}), '\\s+', ' ', 'g'))"
+        display_expression = field if field == "currency" else f"btrim({field})"
+        prefix_predicate = ""
+        parameters = {"tenant_id": tenant_id, "limit": limit}
+        if q is not None and q != "":
+            prefix_predicate = f"AND {normalized_expression} LIKE :prefix"
+            parameters["prefix"] = f"{q.lower()}%"
+        result = self._session.execute(
+            text(
+                f"""
+                SELECT {display_expression} AS display_value, {normalized_expression} AS normalized_key
+                FROM supplier_products
+                WHERE tenant_id = :tenant_id
+                  AND {field} IS NOT NULL
+                  AND btrim({field}) <> ''
+                  {prefix_predicate}
+                GROUP BY normalized_key, display_value
+                ORDER BY display_value ASC, normalized_key ASC
+                LIMIT :limit
+                """
+            ),
+            parameters,
+        )
+        return tuple(
+            SearchFilterOptionDTO(field=field, display_value=row["display_value"], normalized_key=row["normalized_key"])
+            for row in result.mappings().all()
+        )
+
     def search(self, query: LexicalDocumentQuery) -> LexicalDocumentPageDTO:
         result = self._session.execute(
             text(
@@ -178,6 +211,17 @@ class SupplierProductRepository:
                     WHERE p.tenant_id = :tenant_id
                       AND p.updated_at <= :as_of
                       AND (
+                          CAST(:has_brand_filter AS boolean) IS false
+                          OR lower(regexp_replace(btrim(p.brand), '\\s+', ' ', 'g')) = ANY(:brand_keys)
+                      )
+                      AND (
+                          CAST(:has_category_filter AS boolean) IS false
+                          OR lower(regexp_replace(btrim(p.category), '\\s+', ' ', 'g')) = ANY(:category_keys)
+                      )
+                      AND (CAST(:currency AS varchar) IS NULL OR p.currency = CAST(:currency AS varchar))
+                      AND (CAST(:min_price AS numeric) IS NULL OR p.price >= CAST(:min_price AS numeric))
+                      AND (CAST(:max_price AS numeric) IS NULL OR p.price <= CAST(:max_price AS numeric))
+                      AND (
                           setweight(to_tsvector('simple', coalesce(p.title, '')), 'A') ||
                           setweight(to_tsvector('simple', coalesce(p.supplier_sku, '')), 'A') ||
                           setweight(to_tsvector('simple', coalesce(p.gtin, '')), 'A') ||
@@ -198,6 +242,13 @@ class SupplierProductRepository:
                 "tenant_id": query.tenant_id,
                 "normalized_query": query.normalized_query,
                 "as_of": query.as_of,
+                "has_brand_filter": len(query.filters.brand_keys) > 0,
+                "brand_keys": list(query.filters.brand_keys),
+                "has_category_filter": len(query.filters.category_keys) > 0,
+                "category_keys": list(query.filters.category_keys),
+                "currency": query.filters.currency,
+                "min_price": query.filters.min_price,
+                "max_price": query.filters.max_price,
                 "cursor_rank": query.cursor_rank,
                 "cursor_product_id": query.cursor_product_id,
                 "limit_plus_one": query.limit + 1,

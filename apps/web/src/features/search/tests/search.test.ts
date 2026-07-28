@@ -6,16 +6,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApiClientError } from "@/lib/api-client";
 
 import { SearchStateView } from "../components/SearchWorkspace";
-import { decodeSearchResponse } from "../schemas/view-model";
+import { decodeFilterOptionsResponse, decodeSearchResponse } from "../schemas/view-model";
 import {
+  addFilterValue,
   beginSearchRequest,
+  clearFilters,
   applySearchFailure,
   failSearchRequest,
+  removeFilterValue,
   restartSearchFromFirstPage,
+  routeStateFromParams,
   routeStateIdentity,
   routeStateShouldLoad,
   searchErrorToIntent,
   searchIdleState,
+  searchFiltersAreValid,
+  serializeRouteState,
   toSearchReadyState,
   type SearchFeatureState,
 } from "../state/search-state";
@@ -157,4 +163,50 @@ test("route state handles deep links, navigation reset, and successful submit de
   assert.equal(routeStateShouldLoad({ query: "trail", cursor: null }, deepLink), false);
   assert.equal(routeStateShouldLoad({ query: "trail", cursor: "cursor_2" }, deepLink), true);
   assert.equal(routeStateIdentity("", null), null);
+});
+
+test("filter option decoder rejects malformed API data and safe payload contains no tenant or product fields", () => {
+  const decoded = decodeFilterOptionsResponse({
+    field: "brand",
+    items: [{ field: "brand", displayValue: "Northstar", normalizedKey: "northstar" }],
+  });
+  assert.equal(decoded.items[0].normalizedKey, "northstar");
+  assert.equal("tenantId" in decoded.items[0], false);
+  assert.throws(() => decodeFilterOptionsResponse({ field: "brand", items: [{ field: "brand", displayValue: 7 }] }));
+});
+
+test("filter URL state is canonical and restores query filters and cursor", () => {
+  const state = {
+    query: "trail",
+    filters: {
+      brand: ["northstar", "alpine"],
+      category: ["footwear"],
+      currency: "USD",
+      minPrice: "80.00",
+      maxPrice: "100.00",
+    },
+    cursor: "cursor_1",
+  };
+  const serialized = serializeRouteState(state);
+  assert.equal(serialized, "q=trail&category=footwear&brand=alpine&brand=northstar&currency=USD&minPrice=80.00&maxPrice=100.00&cursor=cursor_1");
+  assert.deepEqual(routeStateFromParams(new URLSearchParams(serialized)), {
+    query: "trail",
+    filters: {
+      brand: ["alpine", "northstar"],
+      category: ["footwear"],
+      currency: "USD",
+      minPrice: "80.00",
+      maxPrice: "100.00",
+    },
+    cursor: "cursor_1",
+  });
+});
+
+test("filter state validates price currency, removes chips, and clears all filters", () => {
+  const filters = addFilterValue({ brand: [], category: [], currency: null, minPrice: null, maxPrice: null }, "brand", "Northstar");
+  assert.deepEqual(filters.brand, ["northstar"]);
+  assert.equal(searchFiltersAreValid({ ...filters, minPrice: "80.00" }), false);
+  assert.equal(searchFiltersAreValid({ ...filters, currency: "USD", minPrice: "80.00", maxPrice: "100.00" }), true);
+  assert.deepEqual(removeFilterValue(filters, "brand", "northstar").brand, []);
+  assert.deepEqual(clearFilters(), { brand: [], category: [], currency: null, minPrice: null, maxPrice: null });
 });
