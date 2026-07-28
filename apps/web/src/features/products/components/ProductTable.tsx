@@ -1,27 +1,18 @@
 import Link from "next/link";
 
 import type { ProductListItem } from "../schemas/view-model";
+import { productDetailHref, type ProductBrowserRoute } from "../state/product-browser-route";
 
 function textOrDash(value: string | null): string {
   return value && value.trim() ? value : "-";
 }
 
-function productHref(productId: string, cursor: string | null, limit: number): string {
-  const params = new URLSearchParams();
-  if (cursor) params.set("cursor", cursor);
-  if (limit !== 50) params.set("limit", String(limit));
-  const query = params.toString();
-  return `/products/${productId}${query ? `?${query}` : ""}`;
-}
-
 export function ProductTable({
-  currentCursor,
   items,
-  limit,
+  route,
 }: {
-  readonly currentCursor: string | null;
   readonly items: readonly ProductListItem[];
-  readonly limit: number;
+  readonly route: ProductBrowserRoute;
 }) {
   return (
     <div className="overflow-x-auto">
@@ -40,7 +31,7 @@ export function ProductTable({
           {items.map((item) => (
             <tr className="border-b border-border align-top last:border-0" key={item.id}>
               <td className="max-w-md py-3 pr-4">
-                <Link className="font-medium text-accent-deep hover:underline" href={productHref(item.id, currentCursor, limit)}>
+                <Link className="font-medium text-accent-deep hover:underline" href={productDetailHref(item.id, route)}>
                   {item.title}
                 </Link>
                 <p className="mt-1 text-xs text-text-muted">Updated {item.updatedAt}</p>

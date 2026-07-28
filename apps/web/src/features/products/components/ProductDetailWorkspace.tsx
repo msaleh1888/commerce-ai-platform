@@ -11,6 +11,7 @@ import { useCurrentSession } from "@/lib/auth";
 
 import { loadProductDetail } from "../api";
 import { productErrorToIntent } from "../state/product-browser-state";
+import { parseProductBrowserRoute, productBrowserRouteHref, productBrowserRouteKey, productDetailHref } from "../state/product-browser-route";
 import {
   beginProductDetailRefresh,
   failProductDetailRequest,
@@ -32,9 +33,10 @@ export function ProductDetailWorkspace({ productId }: { readonly productId: stri
   const { session } = useCurrentSession();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const returnCursor = searchParams.get("cursor");
+  const returnRoute = parseProductBrowserRoute(searchParams);
+  const returnRouteKey = productBrowserRouteKey(returnRoute);
   const [state, setState] = useState<ProductDetailState>(() =>
-    productDetailInitialState(session.allowedCapabilities, session.activeTenant.id, productId),
+    productDetailInitialState(session.allowedCapabilities, session.activeTenant.id, productId, undefined, returnRoute),
   );
   const requestGeneration = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
@@ -43,9 +45,9 @@ export function ProductDetailWorkspace({ productId }: { readonly productId: stri
   useEffect(() => {
     activeRequest.current?.abort();
     requestGeneration.current += 1;
-    setState(productDetailInitialState(session.allowedCapabilities, session.activeTenant.id, productId, state));
+    setState(productDetailInitialState(session.allowedCapabilities, session.activeTenant.id, productId, state, returnRoute));
     if (canRead) void loadDetail();
-  }, [session.activeTenant.id, session.allowedCapabilities, productId]);
+  }, [session.activeTenant.id, session.allowedCapabilities, productId, returnRouteKey]);
 
   async function loadDetail() {
     if (!canRead) return;
@@ -58,13 +60,13 @@ export function ProductDetailWorkspace({ productId }: { readonly productId: stri
     try {
       const detail = await loadProductDetail({ productId, signal: controller.signal });
       if (requestGeneration.current !== generation) return;
-      setState(toProductDetailReadyState(detail, session.activeTenant.id));
+      setState(toProductDetailReadyState(detail, session.activeTenant.id, returnRoute));
     } catch (error) {
       if (error instanceof ApiClientError && error.kind === "aborted") return;
       const intent = productErrorToIntent(error);
       if (intent.kind === "redirect_to_sign_in") {
-        setState({ kind: "initial_loading", tenantId: session.activeTenant.id, productId });
-        router.replace(`/sign-in?returnTo=${encodeURIComponent(`/products/${productId}`)}`);
+        setState({ kind: "initial_loading", tenantId: session.activeTenant.id, productId, returnRoute });
+        router.replace(`/sign-in?returnTo=${encodeURIComponent(productDetailHref(productId, returnRoute))}`);
         return;
       }
       if (intent.kind === "show_permission_denied") {
@@ -85,20 +87,27 @@ export function ProductDetailWorkspace({ productId }: { readonly productId: stri
     }
   }
 
-  const productsHref = returnCursor ? `/products?cursor=${encodeURIComponent(returnCursor)}` : "/products";
+  const productsHref = productBrowserRouteHref(returnRoute);
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4">
-      <ProductDetailStateView onRefresh={state.kind === "ready" ? loadDetail : undefined} productsHref={productsHref} state={state} />
+      <ProductDetailStateView
+        onRefresh={state.kind === "ready" ? loadDetail : undefined}
+        onRetry={state.kind === "blocking_error" ? loadDetail : undefined}
+        productsHref={productsHref}
+        state={state}
+      />
     </div>
   );
 }
 
 export function ProductDetailStateView({
   onRefresh,
+  onRetry,
   productsHref = "/products",
   state,
 }: {
   readonly onRefresh?: () => void;
+  readonly onRetry?: () => void;
   readonly productsHref?: string;
   readonly state: ProductDetailState;
 }) {
@@ -110,14 +119,22 @@ export function ProductDetailStateView({
   }
   if (state.kind === "not_found") {
     return (
-      <Panel actions={<Link className="text-sm font-medium text-accent-deep hover:underline" href="/products">Back to products</Link>} title="Supplier product unavailable">
+      <Panel actions={<Link className="text-sm font-medium text-accent-deep hover:underline" href={productsHref}>Back to products</Link>} title="Supplier product unavailable">
         <p className="text-sm text-text-muted">{state.message}</p>
       </Panel>
     );
   }
   if (state.kind === "blocking_error") {
     return (
-      <Panel title="Supplier product">
+      <Panel
+        actions={
+          <div className="flex flex-wrap justify-end gap-2">
+            <Link className="self-center text-sm font-medium text-accent-deep hover:underline" href={productsHref}>Back to products</Link>
+            {onRetry ? <Button onClick={onRetry} type="button" variant="secondary">Retry</Button> : null}
+          </div>
+        }
+        title="Supplier product"
+      >
         <p className="text-sm text-status-failed">{state.message}</p>
       </Panel>
     );

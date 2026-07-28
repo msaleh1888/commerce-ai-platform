@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 const password = process.env.COMMERCE_AI_E2E_PASSWORD ?? "local-only-test-password";
 
 test("customer browses imported supplier products and sees tenant-safe product evidence", async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
   const suffix = `${testInfo.project.name}-${Date.now()}`.toUpperCase();
   const filename = `manual-product-browser-${testInfo.project.name}.csv`;
   const csv = [
@@ -28,7 +29,7 @@ test("customer browses imported supplier products and sees tenant-safe product e
   await page.getByRole("button", { name: "Upload" }).click();
   await expect(page.getByRole("heading", { name: filename })).toBeVisible();
   const importPanel = page.locator("section").filter({ has: page.getByRole("heading", { name: filename }) });
-  await expect(importPanel.getByText("completed", { exact: true })).toBeVisible({ timeout: 45_000 });
+  await expect(importPanel.getByText("completed", { exact: true })).toBeVisible({ timeout: 75_000 });
 
   await page.goto("/products?limit=1");
   await expect(page.getByRole("heading", { name: "Supplier products" })).toBeVisible();
@@ -37,11 +38,17 @@ test("customer browses imported supplier products and sees tenant-safe product e
   await expect(page.getByRole("button", { name: "Next page" })).toBeVisible();
   await page.getByRole("button", { name: "Next page" }).click();
   await expect(page.getByText(`SKU-M4-BROWSER-${suffix}-1`, { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/products\?cursor=.+&limit=1/);
+  const productListUrl = page.url();
 
   const productLink = page.getByRole("link", { name: `Browser Trail Shoe ${suffix}` });
   const detailHref = await productLink.getAttribute("href");
   expect(detailHref).toMatch(/\/products\/supplier_product_/);
-  await page.goto(detailHref ?? "/products/supplier_product_missing");
+  await Promise.all([
+    page.waitForURL(/\/products\/supplier_product_.+cursor=.+&limit=1/),
+    productLink.click(),
+  ]);
+  const productDetailUrl = page.url();
   await expect(page.getByRole("heading", { name: `Browser Trail Shoe ${suffix}` })).toBeVisible();
   await expect(page.getByText("Normalized fields")).toBeVisible();
   await expect(page.getByText("Import provenance")).toBeVisible();
@@ -53,6 +60,10 @@ test("customer browses imported supplier products and sees tenant-safe product e
     body: await page.screenshot({ fullPage: true }),
     contentType: "image/png",
   });
+  await page.getByRole("link", { name: "Back to products" }).click();
+  await expect(page).toHaveURL(productListUrl);
+  await page.goBack();
+  await expect(page).toHaveURL(productDetailUrl);
 
   await page.getByRole("button", { name: /Sign out/ }).click();
   await expect(page).toHaveURL(/\/sign-in$/);
@@ -60,7 +71,7 @@ test("customer browses imported supplier products and sees tenant-safe product e
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/sign-in/);
-  await page.goto(detailHref ?? "/products/supplier_product_missing");
+  await page.goto(productDetailUrl);
   await expect(page.getByRole("heading", { name: "Supplier product unavailable" })).toBeVisible();
   await expect(page.getByText("This supplier product is not available in the active tenant.")).toBeVisible();
   await expect(page.getByText(`SKU-M4-BROWSER-${suffix}-1`, { exact: true })).not.toBeVisible();

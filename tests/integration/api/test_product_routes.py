@@ -192,6 +192,16 @@ def test_product_browse_rejects_invalid_cursor_unauthenticated_and_denied(monkey
     assert denied.status_code == 403
 
 
+def test_product_routes_declare_typed_response_schemas() -> None:
+    schema = create_app().openapi()
+
+    browse_response = schema["paths"]["/products"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    detail_response = schema["paths"]["/products/{product_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+
+    assert browse_response["$ref"].endswith("/ProductListResponse")
+    assert detail_response["$ref"].endswith("/ProductDetailResponse")
+
+
 def test_product_detail_returns_provenance_and_safe_not_found_for_unknown_or_foreign_product() -> None:
     client, session = _client()
     _seed_identity(session, tenant_id="tenant_northstar")

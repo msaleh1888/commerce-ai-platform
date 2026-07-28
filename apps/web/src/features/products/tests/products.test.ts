@@ -7,6 +7,7 @@ import { ApiClientError } from "@/lib/api-client";
 
 import { ProductDetailStateView } from "../components/ProductDetailWorkspace";
 import { ProductBrowserStateView } from "../components/ProductBrowserWorkspace";
+import { parseProductBrowserRoute, productBrowserRouteHref, productDetailHref, sameProductBrowserRoute } from "../state/product-browser-route";
 import { decodeProductDetailResponse, decodeProductListResponse, type ProductDetailResponse } from "../schemas/view-model";
 import {
   beginProductBrowserRequest,
@@ -14,6 +15,7 @@ import {
   productErrorToIntent,
   productsIdleState,
   toProductBrowserReadyState,
+  type ProductBrowserTransition,
 } from "../state/product-browser-state";
 import {
   beginProductDetailRefresh,
@@ -65,20 +67,34 @@ test("product decoders and browser state cover ready, empty, denied, loading, an
 
 test("next-page refresh failure preserves prior product table and tenant reset clears it", () => {
   const ready = toProductBrowserReadyState(decodeProductListResponse(listPayload), "tenant_northstar", null);
-  const refreshing = beginProductBrowserRequest(ready, "cursor_1");
+  const transition: ProductBrowserTransition = {
+    direction: "next",
+    priorRoute: { cursor: null, limit: 50 },
+    targetRoute: { cursor: "cursor_1", limit: 50 },
+  };
+  const refreshing = beginProductBrowserRequest(ready, transition);
   const failed = failProductBrowserRequest(refreshing, "Next page failed.");
 
   assert.equal(refreshing.kind, "ready");
   assert.equal(refreshing.refresh, "refreshing");
+  assert.deepEqual(refreshing.pendingTransition, transition);
   assert.equal(failed.kind, "ready");
   assert.equal(failed.kind === "ready" && failed.items.length, 1);
   assert.equal(failed.kind === "ready" && failed.refresh, "failed");
+  assert.deepEqual(failed.kind === "ready" && failed.pendingTransition, transition);
   assert.equal(productsIdleState(["catalog.product:read"], "tenant_acme", failed).kind, "initial_loading");
 });
 
 test("browser UI renders source columns, retry controls, and no canonical or confidence wording", () => {
   const ready = toProductBrowserReadyState(decodeProductListResponse(listPayload), "tenant_northstar", null);
-  const failed = failProductBrowserRequest(beginProductBrowserRequest(ready, "cursor_1"), "Page failed.");
+  const failed = failProductBrowserRequest(
+    beginProductBrowserRequest(ready, {
+      direction: "next",
+      priorRoute: { cursor: null, limit: 50 },
+      targetRoute: { cursor: "cursor_1", limit: 50 },
+    }),
+    "Page failed.",
+  );
   const markup = renderToStaticMarkup(createElement(ProductBrowserStateView, { state: failed }));
 
   assert.match(markup, /Supplier products/);
@@ -88,6 +104,19 @@ test("browser UI renders source columns, retry controls, and no canonical or con
   assert.match(markup, /row 7/);
   assert.match(markup, /Page failed/);
   assert.doesNotMatch(markup.toLowerCase(), /canonical|confidence/);
+});
+
+test("product browser route helper parses, serializes, and compares cursor and limit", () => {
+  const requested = parseProductBrowserRoute(new URLSearchParams("cursor=cursor_2&limit=1"));
+  const invalidLimit = parseProductBrowserRoute(new URLSearchParams("cursor=cursor_2&limit=oops"));
+  const defaultRoute = parseProductBrowserRoute(new URLSearchParams(""));
+
+  assert.deepEqual(requested, { cursor: "cursor_2", limit: 1 });
+  assert.deepEqual(invalidLimit, { cursor: "cursor_2", limit: 50 });
+  assert.equal(productBrowserRouteHref(requested), "/products?cursor=cursor_2&limit=1");
+  assert.equal(productBrowserRouteHref(defaultRoute), "/products");
+  assert.equal(sameProductBrowserRoute(requested, { cursor: "cursor_2", limit: 1 }), true);
+  assert.equal(sameProductBrowserRoute(requested, defaultRoute), false);
 });
 
 test("product errors map to session redirect and permission outcomes", () => {
@@ -110,8 +139,21 @@ test("detail state covers ready, not found, denied, initial error, and refresh f
   assert.equal(failed.kind, "ready");
   assert.equal(failed.kind === "ready" && failed.detail.id, "supplier_product_1");
   assert.equal(failed.kind === "ready" && failed.refresh, "failed");
-  assert.equal(failProductDetailRequest({ kind: "initial_loading", tenantId: "tenant_northstar", productId: "missing" }, "Not found.", "not_found").kind, "not_found");
-  assert.equal(failProductDetailRequest({ kind: "initial_loading", tenantId: "tenant_northstar", productId: "supplier_product_1" }, "Failed.").kind, "blocking_error");
+  assert.equal(
+    failProductDetailRequest(
+      { kind: "initial_loading", tenantId: "tenant_northstar", productId: "missing", returnRoute: { cursor: null, limit: 50 } },
+      "Not found.",
+      "not_found",
+    ).kind,
+    "not_found",
+  );
+  assert.equal(
+    failProductDetailRequest(
+      { kind: "initial_loading", tenantId: "tenant_northstar", productId: "supplier_product_1", returnRoute: { cursor: null, limit: 50 } },
+      "Failed.",
+    ).kind,
+    "blocking_error",
+  );
 });
 
 test("detail UI renders normalized fields, import provenance, original source values, and no raw JSON dump", () => {
@@ -128,4 +170,38 @@ test("detail UI renders normalized fields, import provenance, original source va
   assert.match(markup, /Refresh failed/);
   assert.doesNotMatch(markup, /{&quot;supplier_sku/);
   assert.doesNotMatch(markup.toLowerCase(), /canonical|confidence/);
+});
+
+test("detail initial failure renders retry and preserves the exact product browser return route", () => {
+  const returnRoute = { cursor: "cursor_2", limit: 1 };
+  const loading = productDetailInitialState(["catalog.product:read"], "tenant_northstar", "supplier_product_1", undefined, returnRoute);
+  const failed = failProductDetailRequest(loading, "Detail failed.");
+  const markup = renderToStaticMarkup(
+    createElement(ProductDetailStateView, {
+      onRetry: () => undefined,
+      productsHref: productBrowserRouteHref(returnRoute),
+      state: failed,
+    }),
+  );
+
+  assert.equal(productDetailHref("supplier_product_1", returnRoute), "/products/supplier_product_1?cursor=cursor_2&limit=1");
+  assert.match(markup, /Retry/);
+  assert.match(markup, /href="\/products\?cursor=cursor_2&amp;limit=1"/);
+});
+
+test("detail not-found state returns to the exact originating browser route", () => {
+  const returnRoute = { cursor: "cursor_2", limit: 1 };
+  const missing = failProductDetailRequest(
+    { kind: "initial_loading", tenantId: "tenant_northstar", productId: "missing", returnRoute },
+    "This supplier product is not available in the active tenant.",
+    "not_found",
+  );
+  const markup = renderToStaticMarkup(
+    createElement(ProductDetailStateView, {
+      productsHref: productBrowserRouteHref(returnRoute),
+      state: missing,
+    }),
+  );
+
+  assert.match(markup, /href="\/products\?cursor=cursor_2&amp;limit=1"/);
 });
