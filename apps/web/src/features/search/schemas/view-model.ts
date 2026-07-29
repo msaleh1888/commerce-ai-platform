@@ -22,6 +22,17 @@ export type SearchResponse = {
   readonly limit: number;
 };
 
+export type SearchFilterOption = {
+  readonly field: "brand" | "category" | "currency";
+  readonly displayValue: string;
+  readonly normalizedKey: string;
+};
+
+export type SearchFilterOptionsResponse = {
+  readonly field: "brand" | "category" | "currency";
+  readonly items: readonly SearchFilterOption[];
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -51,6 +62,32 @@ function decodeItem(value: unknown): SearchResultItem {
     throw new Error("Invalid search result item.");
   }
   return value as SearchResultItem;
+}
+
+function isFilterField(value: unknown): value is SearchFilterOption["field"] {
+  return value === "brand" || value === "category" || value === "currency";
+}
+
+function decodeFilterOption(value: unknown): SearchFilterOption {
+  if (
+    !isRecord(value) ||
+    !isFilterField(value.field) ||
+    typeof value.displayValue !== "string" ||
+    typeof value.normalizedKey !== "string"
+  ) {
+    throw new Error("Invalid search filter option.");
+  }
+  return value as SearchFilterOption;
+}
+
+export function decodeFilterOptionsResponse(value: unknown): SearchFilterOptionsResponse {
+  if (!isRecord(value) || !isFilterField(value.field) || !Array.isArray(value.items)) {
+    throw new Error("Invalid search filter options response.");
+  }
+  return {
+    field: value.field,
+    items: value.items.map(decodeFilterOption),
+  };
 }
 
 export function decodeSearchResponse(value: unknown): SearchResponse {

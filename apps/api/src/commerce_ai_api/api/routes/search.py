@@ -5,15 +5,22 @@ from fastapi.responses import JSONResponse
 
 from commerce_ai_api.api.dependencies.auth import get_db_session, require_capability
 from commerce_ai_api.api.schemas.search import (
+    SearchFilterOptionResponse,
+    SearchFilterOptionsResponse,
     SearchConfigurationResponse,
     SearchProductsResponse,
     SearchQueryResponse,
     SearchResultItemResponse,
 )
-from commerce_ai_api.core.retrieval_wiring import build_search_products
+from commerce_ai_api.core.retrieval_wiring import build_filter_options, build_search_products
 from commerce_ai_api.modules.identity.application.dtos import AuthenticatedSessionDTO
 from commerce_ai_api.modules.retrieval.application.errors import InvalidSearchCursorError, InvalidSearchQueryError
-from commerce_ai_api.modules.retrieval.application.use_cases import SearchProducts, SearchProductsRequest
+from commerce_ai_api.modules.retrieval.application.use_cases import (
+    SearchProducts,
+    SearchProductsRequest,
+    SuggestSearchFilterOptions,
+    SuggestSearchFilterOptionsRequest,
+)
 
 
 router = APIRouter(prefix="/search", tags=["search"])
@@ -23,9 +30,53 @@ def search_products_use_case(db_session=Depends(get_db_session)) -> SearchProduc
     return build_search_products(db_session)
 
 
+def filter_options_use_case(db_session=Depends(get_db_session)) -> SuggestSearchFilterOptions:
+    return build_filter_options(db_session)
+
+
+@router.get("/filter-options", response_model=SearchFilterOptionsResponse)
+def filter_options(
+    field: str = Query(...),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=20),
+    authenticated_session: AuthenticatedSessionDTO = Depends(require_capability("catalog.product:read")),
+    use_case: SuggestSearchFilterOptions = Depends(filter_options_use_case),
+) -> SearchFilterOptionsResponse | JSONResponse:
+    try:
+        result = use_case.execute(
+            SuggestSearchFilterOptionsRequest(
+                tenant_id=authenticated_session.tenant_context.tenant_id,
+                field=field,
+                q=q,
+                limit=limit,
+            )
+        )
+    except InvalidSearchQueryError:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"code": "invalid_search_filter", "message": "Search filter option request is invalid."},
+        )
+    return SearchFilterOptionsResponse(
+        field=field,
+        items=tuple(
+            SearchFilterOptionResponse(
+                field=item.field,
+                displayValue=item.display_value,
+                normalizedKey=item.normalized_key,
+            )
+            for item in result
+        ),
+    )
+
+
 @router.get("/products", response_model=SearchProductsResponse)
 def search_products(
     q: str = Query(...),
+    brand: list[str] | None = Query(default=None),
+    category: list[str] | None = Query(default=None),
+    currency: str | None = Query(default=None),
+    min_price: str | None = Query(default=None, alias="minPrice"),
+    max_price: str | None = Query(default=None, alias="maxPrice"),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=50),
     authenticated_session: AuthenticatedSessionDTO = Depends(require_capability("catalog.product:read")),
@@ -38,12 +89,17 @@ def search_products(
                 query=q,
                 cursor=cursor,
                 limit=limit,
+                brand=tuple(brand or ()),
+                category=tuple(category or ()),
+                currency=currency,
+                min_price=min_price,
+                max_price=max_price,
             )
         )
     except InvalidSearchQueryError:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content={"code": "invalid_search_query", "message": "Search query must contain 1 through 200 characters."},
+            content={"code": "invalid_search_query", "message": "Search query or filters are invalid."},
         )
     except InvalidSearchCursorError:
         return JSONResponse(

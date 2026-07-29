@@ -11,18 +11,18 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from commerce_ai_api.api.dependencies.auth import get_db_session
-from commerce_ai_api.api.routes.search import router as search_router, search_products_use_case
-from commerce_ai_api.api.schemas.search import SearchProductsResponse
+from commerce_ai_api.api.routes.search import filter_options_use_case, router as search_router, search_products_use_case
+from commerce_ai_api.api.schemas.search import SearchFilterOptionsResponse, SearchProductsResponse
 from commerce_ai_api.db.base import Base
 from commerce_ai_api.main import create_app
-from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentMatchDTO, LexicalDocumentPageDTO
+from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentMatchDTO, LexicalDocumentPageDTO, SearchFilterOptionDTO
 from commerce_ai_api.modules.identity.application.errors import AuthorizationDeniedError
 from commerce_ai_api.modules.identity.application.use_cases import RequireCapability
 from commerce_ai_api.modules.identity.domain.entities import User
 from commerce_ai_api.modules.identity.domain.passwords import hash_password
 from commerce_ai_api.modules.identity.infrastructure.persistence import models as identity_models
 from commerce_ai_api.modules.identity.infrastructure.persistence.repositories import UserRepository
-from commerce_ai_api.modules.retrieval.application.use_cases import SearchProducts
+from commerce_ai_api.modules.retrieval.application.use_cases import SearchProducts, SuggestSearchFilterOptions
 from commerce_ai_api.modules.tenancy.domain.entities import Membership, Tenant
 from commerce_ai_api.modules.tenancy.domain.roles import Role
 from commerce_ai_api.modules.tenancy.infrastructure.persistence import models as tenancy_models
@@ -42,6 +42,12 @@ class RecordingCatalogReader:
     def search(self, query):
         self.queries.append(query)
         return self.page
+
+    def suggest_options(self, *, tenant_id, field, q, limit):
+        self.queries.append({"tenant_id": tenant_id, "field": field, "q": q, "limit": limit})
+        return (
+            SearchFilterOptionDTO(field=field, display_value="Northstar", normalized_key="northstar"),
+        )
 
 
 def _match(product_id: str = "supplier_product_1") -> LexicalDocumentMatchDTO:
@@ -80,6 +86,7 @@ def _client(reader: RecordingCatalogReader | None = None) -> tuple[TestClient, S
         catalog_reader,
         clock=lambda: _NOW,
     )
+    app.dependency_overrides[filter_options_use_case] = lambda: SuggestSearchFilterOptions(catalog_reader)
     return TestClient(app), session, catalog_reader
 
 
@@ -165,6 +172,24 @@ def test_authorized_search_returns_lexical_results_for_active_tenant() -> None:
     assert getattr(route, "response_model", None) is SearchProductsResponse
 
 
+def test_search_products_accepts_typed_filters_and_repeated_values() -> None:
+    client, session, reader = _client()
+    _seed_identity(session)
+    _login(client)
+
+    response = client.get(
+        "/search/products?q=trail&brand=Northstar&brand=Alpine&category=Footwear&currency=USD&minPrice=80.00&maxPrice=100.00"
+    )
+
+    assert response.status_code == 200
+    filters = reader.queries[0].filters
+    assert filters.brand_keys == ("alpine", "northstar")
+    assert filters.category_keys == ("footwear",)
+    assert filters.currency == "USD"
+    assert filters.min_price == Decimal("80.00")
+    assert filters.max_price == Decimal("100.00")
+
+
 def test_search_returns_zero_results_without_cross_tenant_leak() -> None:
     reader = RecordingCatalogReader(LexicalDocumentPageDTO(items=(), has_next_page=False))
     client, session, _reader = _client(reader)
@@ -176,6 +201,37 @@ def test_search_returns_zero_results_without_cross_tenant_leak() -> None:
     assert response.status_code == 200
     assert response.json()["items"] == []
     assert _reader.queries[0].tenant_id == "tenant_northstar"
+
+
+def test_search_rejects_invalid_filters_as_typed_422() -> None:
+    client, session, reader = _client()
+    _seed_identity(session)
+    _login(client)
+
+    response = client.get("/search/products?q=trail&currency=usd&minPrice=80.00")
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "invalid_search_query",
+        "message": "Search query or filters are invalid.",
+    }
+    assert reader.queries == []
+
+
+@pytest.mark.parametrize("price", ["NaN", "sNaN", "Infinity", "-Infinity"])
+def test_search_rejects_non_finite_price_filters_as_typed_422(price: str) -> None:
+    client, session, reader = _client()
+    _seed_identity(session)
+    _login(client)
+
+    response = client.get(f"/search/products?q=trail&currency=USD&minPrice={price}")
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "invalid_search_query",
+        "message": "Search query or filters are invalid.",
+    }
+    assert reader.queries == []
 
 
 def test_search_rejects_blank_query_invalid_cursor_unauthenticated_and_denied(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,4 +253,43 @@ def test_search_rejects_blank_query_invalid_cursor_unauthenticated_and_denied(mo
 
     monkeypatch.setattr(RequireCapability, "execute", deny)
     denied = client.get("/search/products?q=trail")
+    assert denied.status_code == 403
+
+
+def test_filter_options_return_tenant_scoped_safe_payload_and_route_model() -> None:
+    client, session, reader = _client()
+    _seed_identity(session)
+    _login(client)
+
+    response = client.get("/search/filter-options?field=brand&q=Nor&limit=20")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "field": "brand",
+        "items": [{"field": "brand", "displayValue": "Northstar", "normalizedKey": "northstar"}],
+    }
+    assert reader.queries[-1] == {"tenant_id": "tenant_northstar", "field": "brand", "q": "nor", "limit": 20}
+    assert set(response.json()["items"][0]) == {"field", "displayValue", "normalizedKey"}
+    route = next(route for route in search_router.routes if getattr(route, "path", None) == "/search/filter-options")
+    assert getattr(route, "response_model", None) is SearchFilterOptionsResponse
+
+
+def test_filter_options_reject_invalid_input_unauthenticated_and_denied(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, session, _reader = _client()
+    _seed_identity(session)
+
+    assert client.get("/search/filter-options?field=brand").status_code == 401
+    _login(client)
+
+    invalid_field = client.get("/search/filter-options?field=status")
+    invalid_limit = client.get("/search/filter-options?field=brand&limit=21")
+    assert invalid_field.status_code == 422
+    assert invalid_field.json()["code"] == "invalid_search_filter"
+    assert invalid_limit.status_code == 422
+
+    def deny(_self, _authenticated_session, _capability: str) -> None:
+        raise AuthorizationDeniedError("denied")
+
+    monkeypatch.setattr(RequireCapability, "execute", deny)
+    denied = client.get("/search/filter-options?field=brand")
     assert denied.status_code == 403

@@ -37,3 +37,14 @@ class SearchProductsResponse(BaseModel):
     items: tuple[SearchResultItemResponse, ...]
     nextCursor: str | None
     limit: int = Field(ge=1, le=50)
+
+
+class SearchFilterOptionResponse(BaseModel):
+    field: str
+    displayValue: str
+    normalizedKey: str
+
+
+class SearchFilterOptionsResponse(BaseModel):
+    field: str
+    items: tuple[SearchFilterOptionResponse, ...]

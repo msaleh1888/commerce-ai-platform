@@ -6,18 +6,28 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApiClientError } from "@/lib/api-client";
 
 import { SearchStateView } from "../components/SearchWorkspace";
-import { decodeSearchResponse } from "../schemas/view-model";
+import { decodeFilterOptionsResponse, decodeSearchResponse } from "../schemas/view-model";
 import {
+  addFilterValue,
+  applyFilterOptionResponse,
   beginSearchRequest,
+  beginFilterOptionRequest,
+  clearFilters,
   applySearchFailure,
   failSearchRequest,
+  initialFilterOptionState,
+  removeFilterValue,
   restartSearchFromFirstPage,
+  routeStateFromParams,
   routeStateIdentity,
   routeStateShouldLoad,
   searchErrorToIntent,
   searchIdleState,
+  searchFiltersAreValid,
+  serializeRouteState,
   toSearchReadyState,
   type SearchFeatureState,
+  type SearchRequestState,
 } from "../state/search-state";
 
 globalThis.React = React;
@@ -81,7 +91,7 @@ test("cursor restart, 401 redirect intent, and tenant reset are typed", () => {
   const ready = toSearchReadyState(decodeSearchResponse(apiPayload));
   const restarted = restartSearchFromFirstPage(ready);
   assert.ok(restarted.kind === "ready" || restarted.kind === "zero_results");
-  assert.equal(restarted.requestedCursor, null);
+  assert.equal(restarted.pendingRequest, null);
 
   assert.deepEqual(searchErrorToIntent(new ApiClientError("expired", "unauthenticated", 401)), { kind: "unauthenticated" });
   assert.deepEqual(searchErrorToIntent(new ApiClientError("denied", "forbidden", 403)), {
@@ -157,4 +167,145 @@ test("route state handles deep links, navigation reset, and successful submit de
   assert.equal(routeStateShouldLoad({ query: "trail", cursor: null }, deepLink), false);
   assert.equal(routeStateShouldLoad({ query: "trail", cursor: "cursor_2" }, deepLink), true);
   assert.equal(routeStateIdentity("", null), null);
+});
+
+test("failed changed-filter refresh retains pending request for exact retry", () => {
+  const ready = toSearchReadyState(decodeSearchResponse(apiPayload), {
+    query: "trail",
+    filters: clearFilters(),
+    cursor: null,
+  });
+  const filteredRequest: SearchRequestState = {
+    query: "trail",
+    filters: {
+      ...clearFilters(),
+      brand: ["northstar"],
+      currency: "USD",
+      minPrice: "80.00",
+      maxPrice: "100.00",
+    },
+    cursor: null,
+  };
+
+  const searching = beginSearchRequest(ready, filteredRequest, "changed_query");
+  const failed = failSearchRequest(searching, "Search refresh failed.");
+
+  assert.equal(failed.kind, "ready");
+  assert.deepEqual(failed.renderedRequest.filters, clearFilters());
+  assert.deepEqual(failed.pendingRequest, filteredRequest);
+  assert.equal(failed.items.length, 1);
+});
+
+test("failed changed-query refresh retains the new query for exact retry", () => {
+  const ready = toSearchReadyState(decodeSearchResponse(apiPayload), {
+    query: "trail",
+    filters: clearFilters(),
+    cursor: null,
+  });
+  const changedQuery: SearchRequestState = {
+    query: "boots",
+    filters: clearFilters(),
+    cursor: null,
+  };
+
+  const searching = beginSearchRequest(ready, changedQuery, "changed_query");
+  const failed = failSearchRequest(searching, "Search refresh failed.");
+
+  assert.equal(failed.kind, "ready");
+  assert.equal(failed.renderedRequest.query, "trail");
+  assert.deepEqual(failed.pendingRequest, changedQuery);
+});
+
+test("failed pagination refresh retains the exact cursor for retry", () => {
+  const ready = toSearchReadyState(decodeSearchResponse(apiPayload), {
+    query: "trail",
+    filters: clearFilters(),
+    cursor: null,
+  });
+  const pageTwo: SearchRequestState = {
+    query: "trail",
+    filters: clearFilters(),
+    cursor: "cursor_1",
+  };
+
+  const paging = beginSearchRequest(ready, pageTwo, "paging");
+  const failed = failSearchRequest(paging, "Next page failed.");
+
+  assert.equal(failed.kind, "ready");
+  assert.deepEqual(failed.pendingRequest, pageTwo);
+  assert.equal(failed.nextCursor, "cursor_1");
+});
+
+test("filter option decoder rejects malformed API data and safe payload contains no tenant or product fields", () => {
+  const decoded = decodeFilterOptionsResponse({
+    field: "brand",
+    items: [{ field: "brand", displayValue: "Northstar", normalizedKey: "northstar" }],
+  });
+  assert.equal(decoded.items[0].normalizedKey, "northstar");
+  assert.equal("tenantId" in decoded.items[0], false);
+  assert.throws(() => decodeFilterOptionsResponse({ field: "brand", items: [{ field: "brand", displayValue: 7 }] }));
+});
+
+test("older filter option responses cannot replace newer field query responses", () => {
+  const loadingNor = beginFilterOptionRequest(initialFilterOptionState(), "brand", "Nor");
+  const loadingNorth = beginFilterOptionRequest(loadingNor, "brand", "North");
+  const stale = applyFilterOptionResponse(loadingNorth, "brand", loadingNor.brand.generation, "Nor", [
+    { field: "brand", displayValue: "Old North", normalizedKey: "old north" },
+  ]);
+  const current = applyFilterOptionResponse(stale, "brand", loadingNorth.brand.generation, "North", [
+    { field: "brand", displayValue: "Northstar", normalizedKey: "northstar" },
+  ]);
+
+  assert.equal(stale.brand.status, "loading");
+  assert.deepEqual(current.brand.items, [{ field: "brand", displayValue: "Northstar", normalizedKey: "northstar" }]);
+});
+
+test("brand options remain available after category options load", () => {
+  const brandLoading = beginFilterOptionRequest(initialFilterOptionState(), "brand", "Nor");
+  const brandReady = applyFilterOptionResponse(brandLoading, "brand", brandLoading.brand.generation, "Nor", [
+    { field: "brand", displayValue: "Northstar", normalizedKey: "northstar" },
+  ]);
+  const categoryLoading = beginFilterOptionRequest(brandReady, "category", "Foot");
+  const categoryReady = applyFilterOptionResponse(categoryLoading, "category", categoryLoading.category.generation, "Foot", [
+    { field: "category", displayValue: "Footwear", normalizedKey: "footwear" },
+  ]);
+
+  assert.deepEqual(categoryReady.brand.items, [{ field: "brand", displayValue: "Northstar", normalizedKey: "northstar" }]);
+  assert.deepEqual(categoryReady.category.items, [{ field: "category", displayValue: "Footwear", normalizedKey: "footwear" }]);
+});
+
+test("filter URL state is canonical and restores query filters and cursor", () => {
+  const state = {
+    query: "trail",
+    filters: {
+      brand: ["northstar", "alpine"],
+      category: ["footwear"],
+      currency: "USD",
+      minPrice: "80.00",
+      maxPrice: "100.00",
+    },
+    cursor: "cursor_1",
+  };
+  const serialized = serializeRouteState(state);
+  assert.equal(serialized, "q=trail&category=footwear&brand=alpine&brand=northstar&currency=USD&minPrice=80.00&maxPrice=100.00&cursor=cursor_1");
+  assert.deepEqual(routeStateFromParams(new URLSearchParams(serialized)), {
+    query: "trail",
+    filters: {
+      brand: ["alpine", "northstar"],
+      category: ["footwear"],
+      currency: "USD",
+      minPrice: "80.00",
+      maxPrice: "100.00",
+    },
+    cursor: "cursor_1",
+  });
+});
+
+test("filter state validates price currency, removes chips, and clears all filters", () => {
+  const filters = addFilterValue({ brand: [], category: [], currency: null, minPrice: null, maxPrice: null }, "brand", "Northstar");
+  assert.deepEqual(filters.brand, ["northstar"]);
+  assert.equal(searchFiltersAreValid({ ...filters, minPrice: "80.00" }), false);
+  assert.equal(searchFiltersAreValid({ ...filters, currency: "USD", minPrice: "80.00", maxPrice: "100.00" }), true);
+  assert.deepEqual(removeFilterValue(filters, "brand", "northstar").brand, []);
+  assert.deepEqual(clearFilters(), { brand: [], category: [], currency: null, minPrice: null, maxPrice: null });
 });

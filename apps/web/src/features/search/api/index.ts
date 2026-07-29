@@ -1,1 +1,1 @@
-export { searchProducts } from "./search";
+export { searchFilterOptions, searchProducts } from "./search";

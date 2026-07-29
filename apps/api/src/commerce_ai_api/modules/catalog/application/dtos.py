@@ -6,6 +6,15 @@ from decimal import Decimal
 
 
 @dataclass(frozen=True)
+class SupplierProductFilterDTO:
+    brand_keys: tuple[str, ...] = ()
+    category_keys: tuple[str, ...] = ()
+    currency: str | None = None
+    min_price: Decimal | None = None
+    max_price: Decimal | None = None
+
+
+@dataclass(frozen=True)
 class UpsertSupplierProductCommand:
     tenant_id: str
     import_id: str
@@ -88,6 +97,13 @@ class ProductDetailDTO:
 
 
 @dataclass(frozen=True)
+class SearchFilterOptionDTO:
+    field: str
+    display_value: str
+    normalized_key: str
+
+
+@dataclass(frozen=True)
 class LexicalDocumentQuery:
     tenant_id: str
     normalized_query: str
@@ -95,6 +111,7 @@ class LexicalDocumentQuery:
     cursor_rank: float | None
     cursor_product_id: str | None
     limit: int
+    filters: SupplierProductFilterDTO = SupplierProductFilterDTO()
 
 
 @dataclass(frozen=True)

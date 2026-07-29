@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from typing import NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -13,11 +15,38 @@ from commerce_ai_api.modules.catalog.application.dtos import (
     ProductBrowserItemDTO,
     ProductBrowserPageDTO,
     ProductDetailDTO,
+    SearchFilterOptionDTO,
     SupplierProductPageDTO,
     SupplierProductViewDTO,
     UpsertSupplierProductCommand,
 )
 from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel
+
+
+class _FilterOptionSqlSpec(NamedTuple):
+    column: str
+    normalized_expression: str
+    display_expression: str
+
+
+_FILTER_OPTION_SQL_SPECS = {
+    "brand": _FilterOptionSqlSpec(
+        column="brand",
+        normalized_expression="lower(regexp_replace(btrim(brand), '\\s+', ' ', 'g'))",
+        display_expression="regexp_replace(btrim(brand), '\\s+', ' ', 'g')",
+    ),
+    "category": _FilterOptionSqlSpec(
+        column="category",
+        normalized_expression="lower(regexp_replace(btrim(category), '\\s+', ' ', 'g'))",
+        display_expression="regexp_replace(btrim(category), '\\s+', ' ', 'g')",
+    ),
+    "currency": _FilterOptionSqlSpec(
+        column="currency",
+        normalized_expression="upper(btrim(currency))",
+        display_expression="upper(btrim(currency))",
+    ),
+}
+_WHITESPACE_PATTERN = re.compile(r"\s+")
 
 
 class SupplierProductRepository:
@@ -151,6 +180,45 @@ class SupplierProductRepository:
             created_at=product.created_at,
             updated_at=product.updated_at,
         )
+
+    def suggest_options(self, *, tenant_id: str, field: str, q: str | None, limit: int) -> tuple[SearchFilterOptionDTO, ...]:
+        spec = _FILTER_OPTION_SQL_SPECS.get(field)
+        if spec is None:
+            raise ValueError("Unsupported supplier product filter field.")
+        prefix_predicate = ""
+        parameters = {"tenant_id": tenant_id, "limit": limit}
+        if q is not None and q != "":
+            prefix_predicate = "AND normalized_key LIKE :prefix"
+            prefix = _WHITESPACE_PATTERN.sub(" ", q.strip())
+            prefix = prefix.upper() if field == "currency" else prefix.lower()
+            parameters["prefix"] = f"{prefix}%"
+        result = self._session.execute(
+            text(
+                f"""
+                WITH options AS (
+                    SELECT {spec.display_expression} AS display_value,
+                           {spec.normalized_expression} AS normalized_key
+                    FROM supplier_products
+                    WHERE tenant_id = :tenant_id
+                      AND {spec.column} IS NOT NULL
+                      AND btrim({spec.column}) <> ''
+                )
+                SELECT min(display_value COLLATE "C") AS display_value, normalized_key
+                FROM options
+                WHERE normalized_key <> ''
+                  {prefix_predicate}
+                GROUP BY normalized_key
+                ORDER BY normalized_key ASC
+                LIMIT :limit
+                """
+            ),
+            parameters,
+        )
+        return tuple(
+            SearchFilterOptionDTO(field=field, display_value=row["display_value"], normalized_key=row["normalized_key"])
+            for row in result.mappings().all()
+        )
+
     def search(self, query: LexicalDocumentQuery) -> LexicalDocumentPageDTO:
         result = self._session.execute(
             text(
@@ -178,6 +246,17 @@ class SupplierProductRepository:
                     WHERE p.tenant_id = :tenant_id
                       AND p.updated_at <= :as_of
                       AND (
+                          CAST(:has_brand_filter AS boolean) IS false
+                          OR lower(regexp_replace(btrim(p.brand), '\\s+', ' ', 'g')) = ANY(:brand_keys)
+                      )
+                      AND (
+                          CAST(:has_category_filter AS boolean) IS false
+                          OR lower(regexp_replace(btrim(p.category), '\\s+', ' ', 'g')) = ANY(:category_keys)
+                      )
+                      AND (CAST(:currency AS varchar) IS NULL OR p.currency = CAST(:currency AS varchar))
+                      AND (CAST(:min_price AS numeric) IS NULL OR p.price >= CAST(:min_price AS numeric))
+                      AND (CAST(:max_price AS numeric) IS NULL OR p.price <= CAST(:max_price AS numeric))
+                      AND (
                           setweight(to_tsvector('simple', coalesce(p.title, '')), 'A') ||
                           setweight(to_tsvector('simple', coalesce(p.supplier_sku, '')), 'A') ||
                           setweight(to_tsvector('simple', coalesce(p.gtin, '')), 'A') ||
@@ -198,6 +277,13 @@ class SupplierProductRepository:
                 "tenant_id": query.tenant_id,
                 "normalized_query": query.normalized_query,
                 "as_of": query.as_of,
+                "has_brand_filter": len(query.filters.brand_keys) > 0,
+                "brand_keys": list(query.filters.brand_keys),
+                "has_category_filter": len(query.filters.category_keys) > 0,
+                "category_keys": list(query.filters.category_keys),
+                "currency": query.filters.currency,
+                "min_price": query.filters.min_price,
+                "max_price": query.filters.max_price,
                 "cursor_rank": query.cursor_rank,
                 "cursor_product_id": query.cursor_product_id,
                 "limit_plus_one": query.limit + 1,

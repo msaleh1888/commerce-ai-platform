@@ -9,18 +9,25 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from commerce_ai_api.modules.catalog.application.contracts import CatalogLexicalDocumentReader
-from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentMatchDTO, LexicalDocumentQuery
+from commerce_ai_api.modules.catalog.application.contracts import CatalogLexicalDocumentReader, CatalogProductFilterOptionReader
+from commerce_ai_api.modules.catalog.application.dtos import (
+    LexicalDocumentMatchDTO,
+    LexicalDocumentQuery,
+    SearchFilterOptionDTO,
+    SupplierProductFilterDTO,
+)
 from commerce_ai_api.modules.retrieval.application.errors import InvalidSearchCursorError, InvalidSearchQueryError
 
 
 _CONFIG_ID = "lexical_postgres_fts_v1"
 _CONFIG_VERSION = "2026-07-26"
-_CURSOR_KEYS = frozenset({"v", "queryHash", "configId", "asOf", "rank", "productId", "position"})
+_CURSOR_KEYS = frozenset({"v", "queryHash", "configId", "asOf", "rank", "productId", "position", "filters"})
 _BASE64URL_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+_CURRENCY_PATTERN = re.compile(r"^[A-Z]{3}$")
+_WHITESPACE_PATTERN = re.compile(r"\s+")
 
 
 @dataclass(frozen=True)
@@ -28,6 +35,19 @@ class SearchProductsRequest:
     tenant_id: str
     query: str
     cursor: str | None
+    limit: int
+    brand: tuple[str, ...] = ()
+    category: tuple[str, ...] = ()
+    currency: str | None = None
+    min_price: str | Decimal | None = None
+    max_price: str | Decimal | None = None
+
+
+@dataclass(frozen=True)
+class SuggestSearchFilterOptionsRequest:
+    tenant_id: str
+    field: str
+    q: str | None
     limit: int
 
 
@@ -77,6 +97,7 @@ class _DecodedCursor:
     rank: float
     product_id: str
     position: int
+    filters: dict[str, Any]
 
 
 class SearchProducts:
@@ -91,10 +112,12 @@ class SearchProducts:
 
     def execute(self, request: SearchProductsRequest) -> SearchProductsResult:
         normalized_query = _normalize_query(request.query)
-        query_hash = _query_hash(normalized_query)
+        filters = _canonicalize_filters(request)
+        filter_spec = _filter_spec(filters)
+        query_hash = _query_hash(normalized_query, filter_spec)
         decoded_cursor = _decode_cursor(request.cursor) if request.cursor else None
         if decoded_cursor is not None:
-            if decoded_cursor.query_hash != query_hash or decoded_cursor.config_id != _CONFIG_ID:
+            if decoded_cursor.query_hash != query_hash or decoded_cursor.config_id != _CONFIG_ID or decoded_cursor.filters != filter_spec:
                 raise InvalidSearchCursorError("Search cursor does not match this query.")
             as_of = decoded_cursor.as_of
             cursor_rank = decoded_cursor.rank
@@ -114,6 +137,7 @@ class SearchProducts:
                 cursor_rank=cursor_rank,
                 cursor_product_id=cursor_product_id,
                 limit=request.limit,
+                filters=filters,
             )
         )
         items = tuple(_to_result_item(match, position=position) for position, match in enumerate(page.items, start=start_position))
@@ -128,6 +152,7 @@ class SearchProducts:
                     rank=last_item.score,
                     product_id=last_item.product_id,
                     position=last_item.position,
+                    filters=filter_spec,
                 )
             )
         return SearchProductsResult(
@@ -147,8 +172,72 @@ def _normalize_query(query: str) -> str:
     return normalized
 
 
-def _query_hash(normalized_query: str) -> str:
-    return hashlib.sha256(f"{_CONFIG_ID}:{normalized_query}".encode("utf-8")).hexdigest()
+def _canonicalize_filters(request: SearchProductsRequest) -> SupplierProductFilterDTO:
+    brand_keys = _canonicalize_keys(request.brand, field="brand")
+    category_keys = _canonicalize_keys(request.category, field="category")
+    currency = request.currency.strip() if request.currency is not None else None
+    if currency is not None and not _CURRENCY_PATTERN.fullmatch(currency):
+        raise InvalidSearchQueryError("Currency must be an ISO 4217 uppercase code.")
+    min_price = _canonicalize_price(request.min_price)
+    max_price = _canonicalize_price(request.max_price)
+    if (min_price is not None or max_price is not None) and currency is None:
+        raise InvalidSearchQueryError("Price filters require currency.")
+    if min_price is not None and max_price is not None and max_price < min_price:
+        raise InvalidSearchQueryError("Maximum price must be greater than or equal to minimum price.")
+    return SupplierProductFilterDTO(
+        brand_keys=brand_keys,
+        category_keys=category_keys,
+        currency=currency,
+        min_price=min_price,
+        max_price=max_price,
+    )
+
+
+def _canonicalize_keys(values: tuple[str, ...], *, field: str) -> tuple[str, ...]:
+    if len(values) > 20:
+        raise InvalidSearchQueryError(f"Too many {field} filters.")
+    keys: set[str] = set()
+    for value in values:
+        key = _WHITESPACE_PATTERN.sub(" ", value.strip()).lower()
+        if not key or len(key) > 64:
+            raise InvalidSearchQueryError(f"{field} filters must contain 1 through 64 characters.")
+        keys.add(key)
+    return tuple(sorted(keys))
+
+
+def _canonicalize_price(value: str | Decimal | None) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        price = value if isinstance(value, Decimal) else Decimal(value.strip())
+    except (AttributeError, InvalidOperation) as exc:
+        raise InvalidSearchQueryError("Price filters must be decimals.") from exc
+    if not price.is_finite():
+        raise InvalidSearchQueryError("Price filters must be finite decimals.")
+    if price < 0 or price.as_tuple().exponent < -2:
+        raise InvalidSearchQueryError("Price filters must be non-negative decimals with scale at most two.")
+    return price
+
+
+def _filter_spec(filters: SupplierProductFilterDTO) -> dict[str, Any]:
+    return {
+        "brand": list(filters.brand_keys),
+        "category": list(filters.category_keys),
+        "currency": filters.currency,
+        "minPrice": _canonical_price_text(filters.min_price),
+        "maxPrice": _canonical_price_text(filters.max_price),
+    }
+
+
+def _query_hash(normalized_query: str, filter_spec: dict[str, Any]) -> str:
+    serialized_filters = json.dumps(filter_spec, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(f"{_CONFIG_ID}:{normalized_query}:{serialized_filters}".encode("utf-8")).hexdigest()
+
+
+def _canonical_price_text(price: Decimal | None) -> str | None:
+    if price is None:
+        return None
+    return format(price.normalize(), "f")
 
 
 def _to_result_item(match: LexicalDocumentMatchDTO, *, position: int) -> SearchResultItemDTO:
@@ -177,6 +266,7 @@ def _encode_cursor(cursor: _DecodedCursor) -> str:
         "rank": cursor.rank,
         "productId": cursor.product_id,
         "position": cursor.position,
+        "filters": cursor.filters,
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -211,6 +301,8 @@ def _decode_cursor(cursor: str) -> _DecodedCursor:
             raise ValueError
         if isinstance(payload["position"], bool) or not isinstance(payload["position"], int) or payload["position"] < 1:
             raise ValueError
+        if not _is_valid_cursor_filter_spec(payload["filters"]):
+            raise ValueError
         return _DecodedCursor(
             query_hash=payload["queryHash"],
             config_id=payload["configId"],
@@ -218,9 +310,32 @@ def _decode_cursor(cursor: str) -> _DecodedCursor:
             rank=rank,
             product_id=payload["productId"],
             position=payload["position"],
+            filters=payload["filters"],
         )
     except (binascii.Error, json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError) as exc:
         raise InvalidSearchCursorError("Search cursor is invalid.") from exc
+
+
+class SuggestSearchFilterOptions:
+    def __init__(self, option_reader: CatalogProductFilterOptionReader) -> None:
+        self._option_reader = option_reader
+
+    def execute(self, request: SuggestSearchFilterOptionsRequest) -> tuple[SearchFilterOptionDTO, ...]:
+        if request.field not in {"brand", "category", "currency"}:
+            raise InvalidSearchQueryError("Unsupported search filter field.")
+        if request.limit < 1 or request.limit > 20:
+            raise InvalidSearchQueryError("Search filter option limit must be 1 through 20.")
+        q = _WHITESPACE_PATTERN.sub(" ", request.q.strip()) if request.q is not None else None
+        if q:
+            q = q.upper() if request.field == "currency" else q.lower()
+        if q is not None and len(q) > 64:
+            raise InvalidSearchQueryError("Search filter option prefix must be at most 64 characters.")
+        return self._option_reader.suggest_options(
+            tenant_id=request.tenant_id,
+            field=request.field,
+            q=q,
+            limit=request.limit,
+        )
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -230,3 +345,19 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             raise ValueError
         payload[key] = value
     return payload
+
+
+def _is_valid_cursor_filter_spec(value: Any) -> bool:
+    if not isinstance(value, dict) or set(value) != {"brand", "category", "currency", "minPrice", "maxPrice"}:
+        return False
+    if not isinstance(value["brand"], list) or not all(isinstance(item, str) and item for item in value["brand"]):
+        return False
+    if not isinstance(value["category"], list) or not all(isinstance(item, str) and item for item in value["category"]):
+        return False
+    if value["currency"] is not None and not (isinstance(value["currency"], str) and _CURRENCY_PATTERN.fullmatch(value["currency"])):
+        return False
+    if value["minPrice"] is not None and not isinstance(value["minPrice"], str):
+        return False
+    if value["maxPrice"] is not None and not isinstance(value["maxPrice"], str):
+        return False
+    return True

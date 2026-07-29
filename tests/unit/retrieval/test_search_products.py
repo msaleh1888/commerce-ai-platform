@@ -10,7 +10,12 @@ import pytest
 
 from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentMatchDTO, LexicalDocumentPageDTO
 from commerce_ai_api.modules.retrieval.application.errors import InvalidSearchCursorError, InvalidSearchQueryError
-from commerce_ai_api.modules.retrieval.application.use_cases import SearchProducts, SearchProductsRequest
+from commerce_ai_api.modules.retrieval.application.use_cases import (
+    SearchProducts,
+    SearchProductsRequest,
+    SuggestSearchFilterOptions,
+    SuggestSearchFilterOptionsRequest,
+)
 
 
 class RecordingCatalogReader:
@@ -21,6 +26,15 @@ class RecordingCatalogReader:
     def search(self, query):
         self.queries.append(query)
         return self.page
+
+
+class RecordingFilterOptionReader:
+    def __init__(self) -> None:
+        self.requests = []
+
+    def suggest_options(self, *, tenant_id, field, q, limit):
+        self.requests.append({"tenant_id": tenant_id, "field": field, "q": q, "limit": limit})
+        return ()
 
 
 def _match(product_id: str, score: float = 0.5) -> LexicalDocumentMatchDTO:
@@ -156,3 +170,171 @@ def test_page_two_positions_continue_from_cursor_position() -> None:
     )
 
     assert [item.position for item in second.items] == [2, 3]
+
+
+def test_filters_are_canonicalized_once_before_catalog_reader_call() -> None:
+    reader = RecordingCatalogReader(LexicalDocumentPageDTO(items=(_match("supplier_product_1"),), has_next_page=False))
+    use_case = SearchProducts(reader, clock=lambda: datetime(2026, 7, 26, tzinfo=UTC))
+
+    use_case.execute(
+        SearchProductsRequest(
+            tenant_id="tenant_northstar",
+            query="trail",
+            cursor=None,
+            limit=20,
+            brand=(" Northstar  Retail ", "northstar retail"),
+            category=(" Foot   Wear ",),
+            currency="USD",
+            min_price="80.00",
+            max_price="100",
+        )
+    )
+
+    assert reader.queries[0].filters.brand_keys == ("northstar retail",)
+    assert reader.queries[0].filters.category_keys == ("foot wear",)
+    assert reader.queries[0].filters.currency == "USD"
+    assert reader.queries[0].filters.min_price == Decimal("80.00")
+    assert reader.queries[0].filters.max_price == Decimal("100")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"brand": ("",)}, "blank brand"),
+        ({"category": ("x" * 65,)}, "oversized category"),
+        ({"brand": tuple(f"brand-{index}" for index in range(21))}, "too many brands"),
+        ({"category": tuple(f"category-{index}" for index in range(21))}, "too many categories"),
+        ({"currency": "usd"}, "malformed currency"),
+        ({"currency": "US1"}, "malformed currency"),
+        ({"currency": "USD", "min_price": "-0.01"}, "negative price"),
+        ({"currency": "USD", "max_price": "1.234"}, "three decimal price"),
+        ({"min_price": "1.00"}, "price without currency"),
+        ({"currency": "USD", "min_price": "100.00", "max_price": "99.99"}, "max below min"),
+        ({"currency": "USD", "min_price": "NaN"}, "nan price"),
+        ({"currency": "USD", "min_price": "sNaN"}, "snan price"),
+        ({"currency": "USD", "min_price": "Infinity"}, "infinite price"),
+        ({"currency": "USD", "min_price": "-Infinity"}, "negative infinite price"),
+    ],
+)
+def test_invalid_filters_are_rejected_before_catalog_reader_call(overrides, message) -> None:
+    reader = RecordingCatalogReader(LexicalDocumentPageDTO(items=(), has_next_page=False))
+    use_case = SearchProducts(reader, clock=lambda: datetime(2026, 7, 26, tzinfo=UTC))
+
+    with pytest.raises(InvalidSearchQueryError):
+        use_case.execute(
+            SearchProductsRequest(
+                tenant_id="tenant_northstar",
+                query="trail",
+                cursor=None,
+                limit=20,
+                **overrides,
+            )
+        )
+
+    assert reader.queries == [], message
+
+
+def test_filter_order_and_duplicates_bind_to_same_cursor_hash() -> None:
+    page = LexicalDocumentPageDTO(items=(_match("supplier_product_1"),), has_next_page=True)
+    first = SearchProducts(RecordingCatalogReader(page), clock=lambda: datetime(2026, 7, 26, tzinfo=UTC)).execute(
+        SearchProductsRequest(
+            tenant_id="tenant_northstar",
+            query="trail",
+            cursor=None,
+            limit=20,
+            brand=("Northstar", "Alpine", "northstar"),
+            category=("Footwear",),
+            currency="USD",
+            min_price="80.00",
+            max_price="100.00",
+        )
+    )
+    second = SearchProducts(RecordingCatalogReader(page), clock=lambda: datetime(2026, 7, 26, tzinfo=UTC)).execute(
+        SearchProductsRequest(
+            tenant_id="tenant_northstar",
+            query="trail",
+            cursor=None,
+            limit=20,
+            brand=(" alpine ", "NORTHSTAR"),
+            category=(" footwear ",),
+            currency="USD",
+            min_price="80.0",
+            max_price="100",
+        )
+    )
+
+    assert first.next_cursor == second.next_cursor
+
+
+def test_cursor_cannot_be_reused_when_filters_change() -> None:
+    page = LexicalDocumentPageDTO(items=(_match("supplier_product_1"),), has_next_page=True)
+    first = SearchProducts(RecordingCatalogReader(page), clock=lambda: datetime(2026, 7, 26, tzinfo=UTC)).execute(
+        SearchProductsRequest(
+            tenant_id="tenant_northstar",
+            query="trail",
+            cursor=None,
+            limit=20,
+            brand=("Northstar",),
+        )
+    )
+    reader = RecordingCatalogReader(page)
+
+    with pytest.raises(InvalidSearchCursorError):
+        SearchProducts(reader, clock=lambda: datetime(2026, 7, 27, tzinfo=UTC)).execute(
+            SearchProductsRequest(
+                tenant_id="tenant_northstar",
+                query="trail",
+                cursor=first.next_cursor,
+                limit=20,
+                brand=("Alpine",),
+            )
+        )
+
+    assert reader.queries == []
+
+
+def test_filter_option_suggestions_are_validated_and_tenant_scoped() -> None:
+    reader = RecordingFilterOptionReader()
+    use_case = SuggestSearchFilterOptions(reader)
+
+    use_case.execute(
+        SuggestSearchFilterOptionsRequest(
+            tenant_id="tenant_northstar",
+            field="brand",
+            q="  Nor  ",
+            limit=20,
+        )
+    )
+
+    use_case.execute(
+        SuggestSearchFilterOptionsRequest(
+            tenant_id="tenant_northstar",
+            field="currency",
+            q=" usd ",
+            limit=20,
+        )
+    )
+
+    assert reader.requests == [
+        {"tenant_id": "tenant_northstar", "field": "brand", "q": "nor", "limit": 20},
+        {"tenant_id": "tenant_northstar", "field": "currency", "q": "USD", "limit": 20},
+    ]
+
+
+@pytest.mark.parametrize(
+    "option_request",
+    [
+        SuggestSearchFilterOptionsRequest(tenant_id="tenant_northstar", field="status", q=None, limit=20),
+        SuggestSearchFilterOptionsRequest(tenant_id="tenant_northstar", field="brand", q="x" * 65, limit=20),
+        SuggestSearchFilterOptionsRequest(tenant_id="tenant_northstar", field="brand", q=None, limit=0),
+        SuggestSearchFilterOptionsRequest(tenant_id="tenant_northstar", field="brand", q=None, limit=21),
+    ],
+)
+def test_invalid_filter_option_request_is_rejected_before_catalog_reader_call(option_request) -> None:
+    reader = RecordingFilterOptionReader()
+    use_case = SuggestSearchFilterOptions(reader)
+
+    with pytest.raises(InvalidSearchQueryError):
+        use_case.execute(option_request)
+
+    assert reader.requests == []

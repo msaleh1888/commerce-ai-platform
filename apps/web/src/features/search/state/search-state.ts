@@ -1,6 +1,31 @@
 import { ApiClientError } from "@/lib/api-client";
 
-import type { SearchResponse } from "../schemas/view-model";
+import type { SearchFilterOption, SearchResponse } from "../schemas/view-model";
+
+export type SearchFilters = {
+  readonly brand: readonly string[];
+  readonly category: readonly string[];
+  readonly currency: string | null;
+  readonly minPrice: string | null;
+  readonly maxPrice: string | null;
+};
+
+export type SearchRequestState = {
+  readonly query: string;
+  readonly filters: SearchFilters;
+  readonly cursor: string | null;
+};
+
+export type SearchFilterField = "brand" | "category" | "currency";
+
+export type SearchFilterOptionFieldState = {
+  readonly generation: number;
+  readonly query: string;
+  readonly status: "idle" | "loading" | "ready" | "empty" | "failed";
+  readonly items: readonly SearchFilterOption[];
+};
+
+export type SearchFilterOptionState = Record<SearchFilterField, SearchFilterOptionFieldState>;
 
 export type SearchFeatureState =
   | { readonly kind: "idle"; readonly tenantId: string }
@@ -11,11 +36,13 @@ export type SearchFeatureState =
       readonly kind: "ready" | "zero_results";
       readonly tenantId: string;
       readonly query: SearchResponse["query"];
+      readonly filters: SearchFilters;
+      readonly renderedRequest: SearchRequestState;
+      readonly pendingRequest: SearchRequestState | null;
       readonly mode: SearchResponse["mode"];
       readonly configuration: SearchResponse["configuration"];
       readonly items: SearchResponse["items"];
       readonly nextCursor: string | null;
-      readonly requestedCursor: string | null;
       readonly refresh: "idle" | "searching" | "paging" | "failed";
       readonly refreshMessage?: string;
     };
@@ -38,33 +65,115 @@ export function searchIdleState(
   return { kind: "idle", tenantId };
 }
 
-export function toSearchReadyState(response: SearchResponse, requestedCursor: string | null = null): SearchFeatureState {
+export function clearFilters(): SearchFilters {
+  return { brand: [], category: [], currency: null, minPrice: null, maxPrice: null };
+}
+
+export function initialFilterOptionState(): SearchFilterOptionState {
+  return {
+    brand: { generation: 0, query: "", status: "idle", items: [] },
+    category: { generation: 0, query: "", status: "idle", items: [] },
+    currency: { generation: 0, query: "", status: "idle", items: [] },
+  };
+}
+
+export function beginFilterOptionRequest(
+  state: SearchFilterOptionState,
+  field: SearchFilterField,
+  query: string,
+): SearchFilterOptionState {
+  const current = state[field];
+  return {
+    ...state,
+    [field]: {
+      ...current,
+      generation: current.generation + 1,
+      query,
+      status: "loading",
+    },
+  };
+}
+
+export function applyFilterOptionResponse(
+  state: SearchFilterOptionState,
+  field: SearchFilterField,
+  generation: number,
+  query: string,
+  items: readonly SearchFilterOption[],
+): SearchFilterOptionState {
+  const current = state[field];
+  if (current.generation !== generation || current.query !== query) return state;
+  return {
+    ...state,
+    [field]: {
+      generation,
+      query,
+      status: items.length === 0 ? "empty" : "ready",
+      items,
+    },
+  };
+}
+
+export function failFilterOptionRequest(
+  state: SearchFilterOptionState,
+  field: SearchFilterField,
+  generation: number,
+  query: string,
+): SearchFilterOptionState {
+  const current = state[field];
+  if (current.generation !== generation || current.query !== query) return state;
+  return {
+    ...state,
+    [field]: { ...current, status: "failed" },
+  };
+}
+
+export function toSearchReadyState(
+  response: SearchResponse,
+  requestOrCursor: SearchRequestState | string | null = null,
+  filters: SearchFilters = clearFilters(),
+): SearchFeatureState {
+  const renderedRequest =
+    typeof requestOrCursor === "object" && requestOrCursor !== null
+      ? requestOrCursor
+      : {
+          query: response.query.submitted,
+          filters,
+          cursor: requestOrCursor,
+        };
   return {
     kind: response.items.length === 0 ? "zero_results" : "ready",
     tenantId: "",
     query: response.query,
+    filters: renderedRequest.filters,
+    renderedRequest,
+    pendingRequest: null,
     mode: response.mode,
     configuration: response.configuration,
     items: response.items,
     nextCursor: response.nextCursor,
-    requestedCursor,
     refresh: "idle",
   };
 }
 
 export function beginSearchRequest(
   current: SearchFeatureState,
-  query: string,
+  requestOrQuery: SearchRequestState | string,
   reason: "initial" | "changed_query" | "paging",
 ): SearchFeatureState {
+  const request =
+    typeof requestOrQuery === "string"
+      ? { query: requestOrQuery, filters: clearFilters(), cursor: reason === "paging" && (current.kind === "ready" || current.kind === "zero_results") ? current.nextCursor : null }
+      : requestOrQuery;
   if (current.kind === "ready" || current.kind === "zero_results") {
     return {
       ...current,
       refresh: reason === "paging" ? "paging" : "searching",
-      requestedCursor: reason === "paging" ? current.nextCursor : null,
+      pendingRequest: request,
+      refreshMessage: undefined,
     };
   }
-  return { kind: "initial_loading", tenantId: current.tenantId, query };
+  return { kind: "initial_loading", tenantId: current.tenantId, query: request.query };
 }
 
 export function failSearchRequest(current: SearchFeatureState, message: string): SearchFeatureState {
@@ -77,7 +186,7 @@ export function failSearchRequest(current: SearchFeatureState, message: string):
 
 export function restartSearchFromFirstPage(current: SearchFeatureState): SearchFeatureState {
   if (current.kind === "ready" || current.kind === "zero_results") {
-    return { ...current, requestedCursor: null, nextCursor: null, refresh: "idle" };
+    return { ...current, pendingRequest: null, nextCursor: null, refresh: "idle" };
   }
   return current;
 }
@@ -123,15 +232,83 @@ export function applySearchFailure(
 
 export type SearchRouteState = {
   readonly query: string;
+  readonly filters?: SearchFilters;
   readonly cursor: string | null;
 };
 
-export function routeStateIdentity(query: string, cursor: string | null): string | null {
-  if (!query.trim()) return null;
-  return JSON.stringify({ query, cursor: cursor || null });
+export function normalizeFilterValue(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function addFilterValue(filters: SearchFilters, field: "brand" | "category", value: string): SearchFilters {
+  const normalized = normalizeFilterValue(value);
+  if (!normalized) return filters;
+  return { ...filters, [field]: [...new Set([...filters[field], normalized])].sort() };
+}
+
+export function removeFilterValue(filters: SearchFilters, field: "brand" | "category", value: string): SearchFilters {
+  const normalized = normalizeFilterValue(value);
+  return { ...filters, [field]: filters[field].filter((item) => item !== normalized) };
+}
+
+export function filtersAreActive(filters: SearchFilters): boolean {
+  return (
+    filters.brand.length > 0 ||
+    filters.category.length > 0 ||
+    Boolean(filters.currency || filters.minPrice || filters.maxPrice)
+  );
+}
+
+export function searchFiltersAreValid(filters: SearchFilters): boolean {
+  if ((filters.minPrice || filters.maxPrice) && !filters.currency) return false;
+  if (filters.currency && !/^[A-Z]{3}$/.test(filters.currency)) return false;
+  for (const price of [filters.minPrice, filters.maxPrice]) {
+    if (price && !/^\d+(\.\d{1,2})?$/.test(price)) return false;
+  }
+  if (filters.minPrice && filters.maxPrice && Number(filters.maxPrice) < Number(filters.minPrice)) return false;
+  return true;
+}
+
+export function routeStateFromParams(params: URLSearchParams): SearchRouteState {
+  const filters = {
+    brand: [...new Set(params.getAll("brand").map(normalizeFilterValue).filter(Boolean))].sort(),
+    category: [...new Set(params.getAll("category").map(normalizeFilterValue).filter(Boolean))].sort(),
+    currency: params.get("currency"),
+    minPrice: params.get("minPrice"),
+    maxPrice: params.get("maxPrice"),
+  };
+  return {
+    query: params.get("q") ?? "",
+    filters,
+    cursor: params.get("cursor"),
+  };
+}
+
+export function serializeRouteState(routeState: SearchRouteState): string {
+  const params = new URLSearchParams();
+  params.set("q", routeState.query);
+  const filters = routeState.filters ?? clearFilters();
+  for (const category of [...filters.category].sort()) params.append("category", category);
+  for (const brand of [...filters.brand].sort()) params.append("brand", brand);
+  if (filters.currency) params.set("currency", filters.currency);
+  if (filters.minPrice) params.set("minPrice", filters.minPrice);
+  if (filters.maxPrice) params.set("maxPrice", filters.maxPrice);
+  if (routeState.cursor) params.set("cursor", routeState.cursor);
+  return params.toString();
+}
+
+export function routeStateIdentity(routeState: SearchRouteState): string | null;
+export function routeStateIdentity(query: string, cursor: string | null): string | null;
+export function routeStateIdentity(queryOrRouteState: string | SearchRouteState, cursor: string | null = null): string | null {
+  const routeState =
+    typeof queryOrRouteState === "string"
+      ? { query: queryOrRouteState, filters: clearFilters(), cursor }
+      : { ...queryOrRouteState, filters: queryOrRouteState.filters ?? clearFilters() };
+  if (!routeState.query.trim()) return null;
+  return serializeRouteState({ ...routeState, cursor: routeState.cursor || null });
 }
 
 export function routeStateShouldLoad(routeState: SearchRouteState, lastRenderedIdentity: string | null): boolean {
-  const nextIdentity = routeStateIdentity(routeState.query, routeState.cursor);
+  const nextIdentity = routeStateIdentity(routeState);
   return nextIdentity !== null && nextIdentity !== lastRenderedIdentity;
 }
