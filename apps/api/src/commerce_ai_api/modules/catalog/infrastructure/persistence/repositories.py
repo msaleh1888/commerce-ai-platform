@@ -203,7 +203,7 @@ class SupplierProductRepository:
                       AND {spec.column} IS NOT NULL
                       AND btrim({spec.column}) <> ''
                 )
-                SELECT min(display_value) AS display_value, normalized_key
+                SELECT min(display_value COLLATE "C") AS display_value, normalized_key
                 FROM options
                 WHERE normalized_key <> ''
                   {prefix_predicate}
