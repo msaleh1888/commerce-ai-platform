@@ -1,7 +1,7 @@
 """supplier product lexical full text search
 
 Revision ID: 20260726_0015
-Revises: 20260723_0008
+Revises: 20260726_0009
 Create Date: 2026-07-26 00:00:00.000000
 """
 
@@ -11,7 +11,7 @@ from alembic import op
 
 
 revision: str = "20260726_0015"
-down_revision: str | None = "20260723_0008"
+down_revision: str | None = "20260726_0009"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
