@@ -7,6 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from commerce_ai_api.modules.catalog.application.dtos import (
+    ProductBrowserItemDTO,
+    ProductBrowserPageDTO,
+    ProductDetailDTO,
     SupplierProductPageDTO,
     SupplierProductViewDTO,
     UpsertSupplierProductCommand,
@@ -107,3 +110,73 @@ class SupplierProductRepository:
             next_after_row=page_products[-1].source_row_number if has_next_page else None,
             limit=limit,
         )
+
+    def browse(
+        self,
+        *,
+        tenant_id: str,
+        as_of: datetime,
+        last_updated_at: datetime | None,
+        last_id: str | None,
+        limit: int,
+    ) -> ProductBrowserPageDTO:
+        statement = select(SupplierProductModel).where(
+            SupplierProductModel.tenant_id == tenant_id,
+            SupplierProductModel.updated_at <= as_of,
+        )
+        if last_updated_at is not None and last_id is not None:
+            statement = statement.where(
+                (SupplierProductModel.updated_at < last_updated_at)
+                | ((SupplierProductModel.updated_at == last_updated_at) & (SupplierProductModel.id < last_id))
+            )
+        products = self._session.scalars(
+            statement.order_by(SupplierProductModel.updated_at.desc(), SupplierProductModel.id.desc()).limit(limit + 1)
+        ).all()
+        page_products = products[:limit]
+        return ProductBrowserPageDTO(
+            items=tuple(_to_browser_item(product) for product in page_products),
+            has_next_page=len(products) > limit,
+            limit=limit,
+        )
+
+    def get_by_id(self, *, tenant_id: str, product_id: str) -> ProductDetailDTO | None:
+        product = self._session.scalar(
+            select(SupplierProductModel).where(
+                SupplierProductModel.tenant_id == tenant_id,
+                SupplierProductModel.id == product_id,
+            )
+        )
+        if product is None:
+            return None
+        return ProductDetailDTO(
+            id=product.id,
+            title=product.title,
+            supplier_sku=product.supplier_sku,
+            brand=product.brand,
+            category=product.category,
+            price=product.price,
+            currency=product.currency,
+            gtin=product.gtin,
+            manufacturer_part_number=product.manufacturer_part_number,
+            import_id=product.import_id,
+            source_row_number=product.source_row_number,
+            raw_source=product.raw_source,
+            provenance=product.provenance,
+            created_at=product.created_at,
+            updated_at=product.updated_at,
+        )
+
+
+def _to_browser_item(product: SupplierProductModel) -> ProductBrowserItemDTO:
+    return ProductBrowserItemDTO(
+        id=product.id,
+        title=product.title,
+        supplier_sku=product.supplier_sku,
+        brand=product.brand,
+        category=product.category,
+        price=product.price,
+        currency=product.currency,
+        import_id=product.import_id,
+        source_row_number=product.source_row_number,
+        updated_at=product.updated_at,
+    )
