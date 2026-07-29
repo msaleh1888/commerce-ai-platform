@@ -7,6 +7,12 @@ function textOrDash(value: string | null): string {
   return value && value.trim() ? value : "-";
 }
 
+function lifecycleClass(status: ProductListItem["lifecycleStatus"]): string {
+  if (status === "active") return "border-status-ready/40 text-status-ready";
+  if (status === "inactive") return "border-status-failed/40 text-status-failed";
+  return "border-border text-text-muted";
+}
+
 export function ProductTable({
   items,
   route,
@@ -21,6 +27,7 @@ export function ProductTable({
           <tr>
             <th className="py-2 pr-4">Product</th>
             <th className="py-2 pr-4">Supplier SKU</th>
+            <th className="py-2 pr-4">Lifecycle</th>
             <th className="py-2 pr-4">Brand</th>
             <th className="py-2 pr-4">Category</th>
             <th className="py-2 pr-4">Price</th>
@@ -37,10 +44,19 @@ export function ProductTable({
                 <p className="mt-1 text-xs text-text-muted">Updated {item.updatedAt}</p>
               </td>
               <td className="py-3 pr-4 font-mono text-xs">{item.supplierSku}</td>
+              <td className="py-3 pr-4">
+                <span className={`inline-flex border px-2 py-1 text-xs ${lifecycleClass(item.lifecycleStatus)}`}>
+                  {item.lifecycleStatus}
+                </span>
+              </td>
               <td className="py-3 pr-4 text-text-secondary">{textOrDash(item.brand)}</td>
               <td className="py-3 pr-4 text-text-secondary">{textOrDash(item.category)}</td>
               <td className="py-3 pr-4">{`${item.price} ${item.currency}`}</td>
-              <td className="py-3 pr-4 text-xs text-text-muted">{`${item.importId} row ${item.sourceRowNumber}`}</td>
+              <td className="py-3 pr-4 text-xs text-text-muted">
+                <p className="font-medium text-text-secondary">{item.catalogSourceDisplayName ?? "Unknown source"}</p>
+                <p className="break-all">{item.catalogSourceId}</p>
+                <p>{`${item.importId} row ${item.sourceRowNumber}`}</p>
+              </td>
             </tr>
           ))}
         </tbody>

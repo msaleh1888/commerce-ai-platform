@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from commerce_ai_api.db.base import Base
@@ -12,7 +12,13 @@ class CatalogImportModel(Base):
     __tablename__ = "catalog_imports"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_catalog_imports_tenant_id"),
-        UniqueConstraint("tenant_id", "sha256", name="uq_catalog_imports_tenant_sha256"),
+        UniqueConstraint("tenant_id", "source_id", "sha256", name="uq_catalog_imports_tenant_source_sha256"),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_id"],
+            ["catalog_sources.tenant_id", "catalog_sources.id"],
+            name="fk_catalog_imports_tenant_catalog_source",
+            ondelete="RESTRICT",
+        ),
         CheckConstraint(
             "status IN ('created', 'artifact_stored', 'queued', 'processing', 'completed', 'failed', 'partial')",
             name="ck_catalog_imports_status",
@@ -39,6 +45,24 @@ class CatalogImportModel(Base):
     processing_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class CatalogSourceModel(Base):
+    __tablename__ = "catalog_sources"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_catalog_sources_tenant_id"),
+        UniqueConstraint("tenant_id", "normalized_display_name", name="uq_catalog_sources_tenant_normalized_name"),
+        UniqueConstraint("tenant_id", "create_operation_id", name="uq_catalog_sources_tenant_operation"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    normalized_display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by_actor_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    create_operation_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class ImportArtifactModel(Base):
@@ -86,6 +110,29 @@ class ImportLifecycleAuditEventModel(Base):
     from_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     to_status: Mapped[str] = mapped_column(String(32), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ImportRowOutcomeModel(Base):
+    __tablename__ = "import_row_outcomes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "import_id"],
+            ["catalog_imports.tenant_id", "catalog_imports.id"],
+            name="fk_import_row_outcomes_tenant_import",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("tenant_id", "import_id", "source_row_number", name="uq_import_row_outcomes_import_row"),
+        CheckConstraint("outcome IN ('accepted', 'rejected')", name="ck_import_row_outcomes_outcome"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    import_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    evidence_reference: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

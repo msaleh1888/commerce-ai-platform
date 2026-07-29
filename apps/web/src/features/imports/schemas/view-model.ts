@@ -2,6 +2,9 @@ export type ImportProduct = {
   readonly id: string;
   readonly sourceRowNumber: number;
   readonly supplierSku: string;
+  readonly catalogSourceId: string;
+  readonly catalogSourceDisplayName: string | null;
+  readonly lifecycleStatus: "active" | "inactive" | "unknown";
   readonly title: string;
   readonly brand: string | null;
   readonly category: string | null;
@@ -21,6 +24,20 @@ export type ImportAuditEvent = {
   readonly createdAt: string;
 };
 
+export type ImportRowFailure = {
+  readonly sourceRowNumber: number;
+  readonly reasonCode: string;
+  readonly evidenceReference: string;
+};
+
+export type CatalogSource = {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly displayName: string;
+  readonly active: boolean;
+  readonly createdAt: string;
+};
+
 export type ImportDetail = {
   readonly id: string;
   readonly tenantId: string;
@@ -37,6 +54,7 @@ export type ImportDetail = {
     readonly nextAfterRow: number | null;
     readonly limit: number;
   };
+  readonly rowFailures: readonly ImportRowFailure[];
   readonly auditHistory: readonly ImportAuditEvent[];
 };
 
@@ -54,6 +72,9 @@ function decodeProduct(value: unknown): ImportProduct {
     typeof value.id !== "string" ||
     typeof value.sourceRowNumber !== "number" ||
     typeof value.supplierSku !== "string" ||
+    typeof value.catalogSourceId !== "string" ||
+    !isNullableString(value.catalogSourceDisplayName) ||
+    !["active", "inactive", "unknown"].includes(String(value.lifecycleStatus)) ||
     typeof value.title !== "string" ||
     !isNullableString(value.brand) ||
     !isNullableString(value.category) ||
@@ -67,6 +88,35 @@ function decodeProduct(value: unknown): ImportProduct {
     throw new Error("Invalid import product.");
   }
   return value as ImportProduct;
+}
+
+function decodeRowFailure(value: unknown): ImportRowFailure {
+  if (
+    !isRecord(value) ||
+    typeof value.sourceRowNumber !== "number" ||
+    typeof value.reasonCode !== "string" ||
+    typeof value.evidenceReference !== "string"
+  ) {
+    throw new Error("Invalid import row failure.");
+  }
+  return value as ImportRowFailure;
+}
+
+export function decodeCatalogSources(value: unknown): readonly CatalogSource[] {
+  if (!isRecord(value) || !Array.isArray(value.items)) throw new Error("Invalid catalog source list.");
+  return value.items.map((item) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.tenantId !== "string" ||
+      typeof item.displayName !== "string" ||
+      typeof item.active !== "boolean" ||
+      typeof item.createdAt !== "string"
+    ) {
+      throw new Error("Invalid catalog source.");
+    }
+    return item as CatalogSource;
+  });
 }
 
 export function decodeImportDetail(value: unknown): ImportDetail {
@@ -88,6 +138,7 @@ export function decodeImportDetail(value: unknown): ImportDetail {
     !Array.isArray(value.productsPage.items) ||
     typeof value.productsPage.limit !== "number" ||
     !(typeof value.productsPage.nextAfterRow === "number" || value.productsPage.nextAfterRow === null) ||
+    !Array.isArray(value.rowFailures) ||
     !Array.isArray(value.auditHistory)
   ) {
     throw new Error("Invalid import detail.");
@@ -116,6 +167,7 @@ export function decodeImportDetail(value: unknown): ImportDetail {
       nextAfterRow: value.productsPage.nextAfterRow as number | null,
       limit: value.productsPage.limit,
     },
+    rowFailures: value.rowFailures.map(decodeRowFailure),
     auditHistory,
   };
 }

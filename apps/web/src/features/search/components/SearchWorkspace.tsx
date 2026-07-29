@@ -17,6 +17,7 @@ import {
   beginFilterOptionRequest,
   beginSearchRequest,
   clearFilters,
+  canonicalLifecycleStatuses,
   failFilterOptionRequest,
   filtersAreActive,
   initialFilterOptionState,
@@ -318,6 +319,10 @@ export function SearchWorkspace() {
             )}
           </div>
         </div>
+        <LifecycleFilterControls
+          selected={draftFilters.lifecycleStatuses}
+          onChange={(lifecycleStatuses) => updateDraftFilters((current) => ({ ...current, lifecycleStatuses }))}
+        />
         {filterError && <p className="mt-3 text-sm text-status-failed">{filterError}</p>}
       </Panel>
       <SearchStateView
@@ -670,6 +675,7 @@ function ActiveFilterSummary({ filters }: { readonly filters: SearchFilters }) {
     filters.currency ? `Currency: ${filters.currency}` : null,
     filters.minPrice ? `Minimum price: ${filters.minPrice}` : null,
     filters.maxPrice ? `Maximum price: ${filters.maxPrice}` : null,
+    filters.lifecycleStatuses.join(",") !== "active,unknown" ? `Lifecycle: ${filters.lifecycleStatuses.join(", ")}` : null,
   ].filter((value): value is string => Boolean(value));
   return (
     <div className="mb-3 flex flex-wrap gap-2" aria-label="Active filters">
@@ -692,6 +698,7 @@ function SearchResultsTable({ items }: { readonly items: readonly SearchResultIt
               <div className="min-w-0">
                 <p className="text-xs font-medium uppercase text-text-muted">Rank {item.position}</p>
                 <p className="break-words font-medium text-text-primary">{item.title}</p>
+                <p className="text-xs text-text-muted">{item.lifecycleStatus}</p>
                 <p className="text-sm text-text-muted">{[item.brand, item.category].filter(Boolean).join(" / ")}</p>
               </div>
               <p className="shrink-0 text-right text-sm text-text-primary">{`${item.price} ${item.currency}`}</p>
@@ -711,6 +718,7 @@ function SearchResultsTable({ items }: { readonly items: readonly SearchResultIt
             <th className="py-2 pr-3">Product</th>
             <th className="py-2 pr-3">SKU</th>
             <th className="py-2 pr-3">Price</th>
+            <th className="py-2 pr-3">Lifecycle</th>
             <th className="py-2 pr-3">Evidence</th>
           </tr>
         </thead>
@@ -724,6 +732,7 @@ function SearchResultsTable({ items }: { readonly items: readonly SearchResultIt
               </td>
               <td className="py-3 pr-3 font-mono text-xs">{item.supplierSku}</td>
               <td className="py-3 pr-3">{`${item.price} ${item.currency}`}</td>
+              <td className="py-3 pr-3">{item.lifecycleStatus}</td>
               <td className="py-3 pr-3">
                 <SearchEvidence item={item} />
               </td>
@@ -741,7 +750,35 @@ function SearchEvidence({ item }: { readonly item: SearchResultItem }) {
     <div className="space-y-1 text-xs text-text-muted">
       <p>Matched fields: {item.matchedFields.join(", ")}</p>
       <p>Score: {item.score.toFixed(4)}</p>
-      <p>{`Source: ${item.importId} row ${item.sourceRowNumber}`}</p>
+      <p>{`Source: ${item.catalogSourceDisplayName ?? "Unknown source"}`}</p>
+      <p>{`${item.catalogSourceId} / ${item.importId} row ${item.sourceRowNumber}`}</p>
     </div>
+  );
+}
+
+function LifecycleFilterControls({
+  onChange,
+  selected,
+}: {
+  readonly onChange: (statuses: readonly ("active" | "inactive" | "unknown")[]) => void;
+  readonly selected: readonly ("active" | "inactive" | "unknown")[];
+}) {
+  return (
+    <fieldset className="mt-3 flex flex-wrap gap-3 border-t border-border pt-3 text-sm text-text-secondary">
+      <legend className="sr-only">Lifecycle</legend>
+      {(["active", "unknown", "inactive"] as const).map((status) => (
+        <label className="inline-flex items-center gap-2" key={status}>
+          <input
+            checked={selected.includes(status)}
+            onChange={(event) => {
+              const next = event.currentTarget.checked ? [...selected, status] : selected.filter((item) => item !== status);
+              onChange(canonicalLifecycleStatuses(next));
+            }}
+            type="checkbox"
+          />
+          {status}
+        </label>
+      ))}
+    </fieldset>
   );
 }

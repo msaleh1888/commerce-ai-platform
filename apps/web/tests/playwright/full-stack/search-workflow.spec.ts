@@ -12,13 +12,15 @@ function visibleTextPattern(page: import("@playwright/test").Page, pattern: RegE
 test("customer searches imported supplier products with lexical evidence and tenant isolation", async ({ page }, testInfo) => {
   const suffix = `${testInfo.project.name}-${Date.now()}`.toUpperCase();
   const validFixture = [
-    "supplier_sku,title,brand,category,price,currency,gtin,mpn",
-    `NS-SHOE-${suffix},Northstar Trail Shoe ${suffix},Northstar,Footwear,89.99,USD,1234567890123,MPN-NS-SHOE-${suffix}`,
-    `NS-PACK-${suffix},Northstar Trail Pack ${suffix},Northstar,Packs,49.99,USD,1234567890124,MPN-NS-PACK-${suffix}`,
-    `ALP-SHOE-${suffix},Northstar Trail Shoe Premium ${suffix},Alpine,Footwear,149.00,USD,1234567890125,MPN-ALP-SHOE-${suffix}`,
-    `ALP-EUR-${suffix},Northstar Trail Shoe EUR ${suffix},Alpine,Footwear,99.00,EUR,1234567890126,MPN-ALP-EUR-${suffix}`,
+    "supplier_sku,title,brand,category,price,currency,gtin,mpn,availability_status",
+    `NS-SHOE-${suffix},Northstar Trail Shoe ${suffix},Northstar,Footwear,89.99,USD,1234567890123,MPN-NS-SHOE-${suffix},active`,
+    `NS-PACK-${suffix},Northstar Trail Pack ${suffix},Northstar,Packs,49.99,USD,1234567890124,MPN-NS-PACK-${suffix},`,
+    `NS-INACTIVE-${suffix},Northstar Inactive Trail Shoe ${suffix},Northstar,Footwear,59.99,USD,1234567890127,MPN-NS-INACTIVE-${suffix},inactive`,
+    `ALP-SHOE-${suffix},Northstar Trail Shoe Premium ${suffix},Alpine,Footwear,149.00,USD,1234567890125,MPN-ALP-SHOE-${suffix},active`,
+    `ALP-EUR-${suffix},Northstar Trail Shoe EUR ${suffix},Alpine,Footwear,99.00,EUR,1234567890126,MPN-ALP-EUR-${suffix},active`,
   ].join("\n");
   const validFilename = `manual-search-catalog-${testInfo.project.name}.csv`;
+  const sourceName = `M4 Search Source ${suffix}`;
 
   await page.goto("/search");
   await expect(page).toHaveURL(/\/sign-in\?returnTo=/);
@@ -30,6 +32,9 @@ test("customer searches imported supplier products with lexical evidence and ten
   await expect(page.getByText("Enter a supplier product query.", { exact: true })).toBeVisible();
 
   await page.goto("/imports");
+  await page.getByPlaceholder("New source name").fill(sourceName);
+  await page.getByRole("button", { name: "Create source" }).click();
+  await expect(page.getByLabel("Catalog source")).toHaveValue(/catalog_source_/);
   await page.getByLabel("Catalog file").setInputFiles({
     buffer: Buffer.from(validFixture),
     mimeType: "text/csv",
@@ -46,8 +51,12 @@ test("customer searches imported supplier products with lexical evidence and ten
   await expect(page.getByRole("heading", { name: `Results for Northstar Trail Shoe ${suffix}` })).toBeVisible();
   await expect(page.getByText("lexical_postgres_fts_v1")).toBeVisible();
   await expect(visibleText(page, `NS-SHOE-${suffix}`).first()).toBeVisible();
+  await expect(visibleText(page, `NS-INACTIVE-${suffix}`)).toHaveCount(0);
   await expect(visibleTextPattern(page, /Matched fields:/).first()).toBeVisible();
-  await expect(visibleTextPattern(page, /Source: import_/).first()).toBeVisible();
+  await expect(visibleTextPattern(page, new RegExp(`Source: ${sourceName}`)).first()).toBeVisible();
+  await page.getByLabel("inactive").check();
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect(visibleText(page, `NS-INACTIVE-${suffix}`).first()).toBeVisible();
 
   await page.getByLabel("Product query").fill(`Trail ${suffix}`);
   await page.getByRole("button", { name: "Search" }).click();

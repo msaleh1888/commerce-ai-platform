@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import StringIO
 from typing import Protocol
 from uuid import uuid4
+from dataclasses import replace
 
-from commerce_ai_api.modules.catalog.application.contracts import SupplierProductReader, SupplierProductWriter
-from commerce_ai_api.modules.catalog.application.dtos import UpsertSupplierProductCommand
+from commerce_ai_api.modules.catalog.application.contracts import SupplierProductReader
+from commerce_ai_api.modules.catalog.application.dtos import SupplierProductPageDTO, UpsertSupplierProductCommand
 from commerce_ai_api.modules.catalog_ingestion.application.dtos import (
+    CatalogSourceDTO,
+    CatalogSourceDisplayDTO,
+    CreateCatalogSourceCommand,
     CreateImportCommand,
     DispatchImportOutboxResultDTO,
     ImportCreatedDTO,
@@ -21,8 +26,10 @@ from commerce_ai_api.modules.catalog_ingestion.application.dtos import (
     PendingImportDispatchDTO,
     StoredImportDTO,
 )
-from commerce_ai_api.modules.catalog_ingestion.application.contracts import UnitOfWork
+from commerce_ai_api.modules.catalog_ingestion.application.contracts import CatalogSourceDisplayReader, UnitOfWork
 from commerce_ai_api.modules.catalog_ingestion.application.errors import (
+    CatalogSourceRequiredError,
+    CatalogSourceUnavailableError,
     DuplicateImportContentError,
     ImportProcessingLeaseActiveError,
     ImportProcessingTransientError,
@@ -38,6 +45,12 @@ MAX_IMPORT_BYTES = 50 * 1024 * 1024
 MAX_IMPORT_ROWS = 50_000
 MAX_IMPORT_COLUMNS = 256
 MAX_IMPORT_FIELD_BYTES = 64 * 1024
+
+
+class SupplierRowValidationError(Exception):
+    def __init__(self, reason_code: str) -> None:
+        super().__init__(reason_code)
+        self.reason_code = reason_code
 
 
 class ImportRepository(Protocol):
@@ -88,6 +101,30 @@ class ImportRepository(Protocol):
     ) -> bool:
         ...
 
+    def mark_terminal_once(
+        self,
+        *,
+        import_id: str,
+        tenant_id: str,
+        actor_id: str,
+        status: ImportStatus,
+        accepted_count: int,
+        rejected_count: int,
+        processing_attempt_id: str,
+    ) -> bool:
+        ...
+
+    def record_row_outcome_once(
+        self,
+        *,
+        import_id: str,
+        tenant_id: str,
+        source_row_number: int,
+        outcome: str,
+        reason_code: str | None,
+    ) -> None:
+        ...
+
     def mark_processing_failed_once(
         self,
         *,
@@ -103,6 +140,9 @@ class ImportRepository(Protocol):
         ...
 
     def list_audit_events(self, *, import_id: str, tenant_id: str):
+        ...
+
+    def list_row_failures(self, *, import_id: str, tenant_id: str):
         ...
 
     def get_artifact_provider_version(self, *, import_id: str, tenant_id: str) -> str:
@@ -126,10 +166,38 @@ class ImportRepository(Protocol):
         ...
 
 
+class CatalogSourceRepository(Protocol):
+    def create_or_get_by_operation(
+        self,
+        *,
+        source_id: str,
+        tenant_id: str,
+        display_name: str,
+        normalized_display_name: str,
+        actor_id: str,
+        operation_id: str,
+    ) -> CatalogSourceDTO:
+        ...
+
+    def list(self, *, tenant_id: str, active_only: bool) -> tuple[CatalogSourceDTO, ...]:
+        ...
+
+    def get_active(self, *, tenant_id: str, source_id: str) -> CatalogSourceDTO | None:
+        ...
+
+    def get_display_names(self, *, tenant_id: str, source_ids: tuple[str, ...]) -> dict[str, CatalogSourceDisplayDTO]:
+        ...
+
+
 class ImportTaskPublisher(Protocol):
     def publish_process_import(
         self, *, import_id: str, tenant_id: str, operation_id: str, correlation_id: str
     ) -> None:
+        ...
+
+
+class SupplierProductImportUpsert(Protocol):
+    def execute(self, command: UpsertSupplierProductCommand):
         ...
 
 
@@ -138,36 +206,71 @@ class ImportOutboxDispatcher(Protocol):
         ...
 
 
+class CreateCatalogSource:
+    def __init__(self, sources: CatalogSourceRepository, unit_of_work: UnitOfWork) -> None:
+        self._sources = sources
+        self._unit_of_work = unit_of_work
+
+    def execute(self, command: CreateCatalogSourceCommand) -> CatalogSourceDTO:
+        display_name = _normalize_display_name(command.display_name)
+        normalized_display_name = display_name.casefold()
+        with self._unit_of_work:
+            return self._sources.create_or_get_by_operation(
+                source_id=f"catalog_source_{uuid4().hex}",
+                tenant_id=command.tenant_id,
+                display_name=display_name,
+                normalized_display_name=normalized_display_name,
+                actor_id=command.actor_id,
+                operation_id=command.operation_id,
+            )
+
+
+class ListCatalogSources:
+    def __init__(self, sources: CatalogSourceRepository, unit_of_work: UnitOfWork) -> None:
+        self._sources = sources
+        self._unit_of_work = unit_of_work
+
+    def execute(self, *, tenant_id: str, active_only: bool = True) -> tuple[CatalogSourceDTO, ...]:
+        with self._unit_of_work:
+            return self._sources.list(tenant_id=tenant_id, active_only=active_only)
+
+
 class CreateImport:
     def __init__(
         self,
         imports: ImportRepository | None = None,
+        sources: CatalogSourceRepository | None = None,
         artifact_storage: ImportArtifactStorage | None = None,
         unit_of_work: UnitOfWork | None = None,
         outbox_dispatcher: ImportOutboxDispatcher | None = None,
     ) -> None:
         self._imports = imports
+        self._sources = sources
         self._artifact_storage = artifact_storage
         self._unit_of_work = unit_of_work
         self._outbox_dispatcher = outbox_dispatcher
 
     def execute(self, command: CreateImportCommand) -> ImportCreatedDTO:
+        if not command.catalog_source_id:
+            raise CatalogSourceRequiredError
         if command.content_type not in SUPPORTED_IMPORT_MEDIA_TYPES:
             raise UnsupportedImportMediaTypeError
 
         validate_initial_import_content(content=command.content, content_type=command.content_type)
 
-        if self._imports is None or self._artifact_storage is None or self._unit_of_work is None:
+        if self._imports is None or self._sources is None or self._artifact_storage is None or self._unit_of_work is None:
             raise NotImplementedError("CreateImport requires repository, storage, and unit-of-work wiring.")
 
         import_id = f"import_{uuid4().hex}"
         operation_id = f"operation_{uuid4().hex}"
         content_hash = sha256(command.content).hexdigest()
         byte_size = len(command.content)
-        source_id = "browser_upload"
+        source_id = command.catalog_source_id
         artifact_key = f"imports/{command.tenant_id}/{source_id}/{content_hash}"
 
         with self._unit_of_work:
+            if self._sources.get_active(tenant_id=command.tenant_id, source_id=source_id) is None:
+                raise CatalogSourceUnavailableError
             reservation = self._imports.reserve_or_get_created(
                 import_id=import_id,
                 tenant_id=command.tenant_id,
@@ -239,7 +342,7 @@ class ProcessImport:
     def __init__(
         self,
         imports: ImportRepository,
-        supplier_products: SupplierProductWriter,
+        supplier_products: SupplierProductImportUpsert,
         artifact_storage: ImportArtifactStorage,
         unit_of_work: UnitOfWork,
     ) -> None:
@@ -309,13 +412,26 @@ class ProcessImport:
             )
             raw_rows = _parse_rows(content, content_type)
             accepted = 0
+            rejected = 0
 
             with self._unit_of_work:
                 for row_number, raw_row in enumerate(raw_rows, start=1):
-                    normalized = _normalize_supplier_row(raw_row)
-                    self._supplier_products.upsert_from_import(
+                    try:
+                        normalized = _normalize_supplier_row(raw_row)
+                    except SupplierRowValidationError as error:
+                        self._imports.record_row_outcome_once(
+                            import_id=command.import_id,
+                            tenant_id=command.tenant_id,
+                            source_row_number=row_number,
+                            outcome="rejected",
+                            reason_code=error.reason_code,
+                        )
+                        rejected += 1
+                        continue
+                    self._supplier_products.execute(
                         UpsertSupplierProductCommand(
                             tenant_id=command.tenant_id,
+                            catalog_source_id=stored_import.source_id,
                             import_id=command.import_id,
                             source_row_number=row_number,
                             supplier_sku=normalized["supplier_sku"],
@@ -326,20 +442,39 @@ class ProcessImport:
                             currency=normalized["currency"],
                             gtin=normalized.get("gtin"),
                             manufacturer_part_number=normalized.get("manufacturer_part_number"),
+                            lifecycle_status=normalized.get("availability_status", "unknown"),
                             raw_source=raw_row,
                             provenance={
-                                "mappingVersion": "m3_supplier_v1",
+                                "mappingVersion": "m4_supplier_v1",
                                 "sourceRowNumber": row_number,
                                 "importId": command.import_id,
                             },
+                            operation_id=command.operation_id,
+                            correlation_id=command.correlation_id,
                         )
                     )
+                    self._imports.record_row_outcome_once(
+                        import_id=command.import_id,
+                        tenant_id=command.tenant_id,
+                        source_row_number=row_number,
+                        outcome="accepted",
+                        reason_code=None,
+                    )
                     accepted += 1
-                if not self._imports.mark_completed_once(
+                status = (
+                    ImportStatus.COMPLETED
+                    if rejected == 0
+                    else ImportStatus.PARTIAL
+                    if accepted > 0
+                    else ImportStatus.FAILED
+                )
+                if not self._imports.mark_terminal_once(
                     import_id=command.import_id,
                     tenant_id=command.tenant_id,
                     actor_id="system_worker",
+                    status=status,
                     accepted_count=accepted,
+                    rejected_count=rejected,
                     processing_attempt_id=processing_attempt_id,
                 ):
                     raise ImportProcessingLeaseActiveError(300)
@@ -366,7 +501,7 @@ class ProcessImport:
         return ProcessImportResultDTO(
             import_id=command.import_id,
             tenant_id=command.tenant_id,
-            status=ImportStatus.COMPLETED,
+            status=status,
             accepted_count=accepted,
         )
 
@@ -550,19 +685,29 @@ def _first_value(row: dict[str, str], *names: str) -> str | None:
     return None
 
 
+def _normalize_display_name(display_name: str) -> str:
+    normalized = re.sub(r"\s+", " ", display_name.strip())
+    if not normalized:
+        raise ValueError("Catalog source display name is required.")
+    if len(normalized) > 256:
+        raise ValueError("Catalog source display name cannot exceed 256 characters.")
+    return normalized
+
+
 def _normalize_supplier_row(row: dict[str, str]) -> dict[str, str]:
     supplier_sku = _first_value(row, "supplier_sku", "sku")
     title = _first_value(row, "title", "name", "product_name")
     price = _first_value(row, "price")
     currency = _first_value(row, "currency")
     if supplier_sku is None or title is None or price is None or currency is None:
-        raise ValueError("Valid M3-01 imports require supplier_sku, title, price, and currency.")
+        raise SupplierRowValidationError("missing_required_field")
 
     normalized = {
         "supplier_sku": supplier_sku,
         "title": title,
         "price": price,
         "currency": currency,
+        "availability_status": _normalize_availability_status(row.get("availability_status")),
     }
     optional = {
         "brand": _first_value(row, "brand"),
@@ -574,10 +719,27 @@ def _normalize_supplier_row(row: dict[str, str]) -> dict[str, str]:
     return normalized
 
 
+def _normalize_availability_status(value: str | None) -> str:
+    if value is None:
+        return "unknown"
+    normalized = re.sub(r"\s+", " ", value.strip()).casefold()
+    if normalized == "":
+        return "unknown"
+    if normalized in {"active", "inactive"}:
+        return normalized
+    raise SupplierRowValidationError("unsupported_availability_status")
+
+
 class GetImportDetail:
-    def __init__(self, imports: ImportRepository, supplier_products: SupplierProductReader) -> None:
+    def __init__(
+        self,
+        imports: ImportRepository,
+        supplier_products: SupplierProductReader,
+        source_display_reader: CatalogSourceDisplayReader,
+    ) -> None:
         self._imports = imports
         self._supplier_products = supplier_products
+        self._source_display_reader = source_display_reader
 
     def execute(
         self,
@@ -590,6 +752,14 @@ class GetImportDetail:
         stored_import = self._imports.get_import(import_id=import_id, tenant_id=tenant_id)
         if stored_import is None:
             return None
+        products_page = self._supplier_products.list_for_import(
+            tenant_id=tenant_id,
+            import_id=import_id,
+            after_row=after_row,
+            limit=limit,
+        )
+        source_ids = tuple(sorted({product.catalog_source_id for product in products_page.items}))
+        source_names = self._source_display_reader.get_display_names(tenant_id=tenant_id, source_ids=source_ids)
         return ImportDetailDTO(
             import_id=stored_import.id,
             tenant_id=stored_import.tenant_id,
@@ -600,11 +770,21 @@ class GetImportDetail:
             byte_size=stored_import.byte_size,
             accepted_count=stored_import.accepted_count,
             rejected_count=stored_import.rejected_count,
-            products_page=self._supplier_products.list_for_import(
-                tenant_id=tenant_id,
-                import_id=import_id,
-                after_row=after_row,
-                limit=limit,
+            products_page=SupplierProductPageDTO(
+                items=tuple(
+                    replace(
+                        product,
+                        catalog_source_display_name=(
+                            source_names[product.catalog_source_id].display_name
+                            if product.catalog_source_id in source_names
+                            else None
+                        ),
+                    )
+                    for product in products_page.items
+                ),
+                next_after_row=products_page.next_after_row,
+                limit=products_page.limit,
             ),
+            row_failures=self._imports.list_row_failures(tenant_id=tenant_id, import_id=import_id),
             audit_history=self._imports.list_audit_events(tenant_id=tenant_id, import_id=import_id),
         )

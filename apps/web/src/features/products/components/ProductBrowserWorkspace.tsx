@@ -14,6 +14,7 @@ import {
   productBrowserRouteHref,
   productBrowserRouteKey,
   sameProductBrowserRoute,
+  canonicalLifecycleStatuses,
   type ProductBrowserRoute,
 } from "../state/product-browser-route";
 import {
@@ -87,6 +88,7 @@ export function ProductBrowserWorkspace() {
     try {
       const response = await browseProducts({
         cursor: transition.targetRoute.cursor,
+        lifecycleStatuses: transition.targetRoute.lifecycleStatuses,
         limit: transition.targetRoute.limit,
         signal: controller.signal,
       });
@@ -133,12 +135,12 @@ export function ProductBrowserWorkspace() {
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4">
       <ProductBrowserStateView
         onFirstPage={
-          sameProductBrowserRoute(currentRoute, { cursor: null, limit: currentRoute.limit })
+          sameProductBrowserRoute(currentRoute, { cursor: null, lifecycleStatuses: currentRoute.lifecycleStatuses, limit: currentRoute.limit })
             ? undefined
             : () => runPage({
                 direction: "replace",
                 priorRoute: currentRoute,
-                targetRoute: { cursor: null, limit: currentRoute.limit },
+                targetRoute: { cursor: null, lifecycleStatuses: currentRoute.lifecycleStatuses, limit: currentRoute.limit },
               })
         }
         onNextPage={
@@ -146,7 +148,7 @@ export function ProductBrowserWorkspace() {
             ? () => runPage({
                 direction: "next",
                 priorRoute: state.currentRoute,
-                targetRoute: { cursor: state.nextCursor, limit: state.currentRoute.limit },
+                targetRoute: { cursor: state.nextCursor, lifecycleStatuses: state.currentRoute.lifecycleStatuses, limit: state.currentRoute.limit },
               })
             : undefined
         }
@@ -165,6 +167,11 @@ export function ProductBrowserWorkspace() {
             : undefined
         }
         state={state}
+        onLifecycleChange={(statuses) => runPage({
+          direction: "replace",
+          priorRoute: currentRoute,
+          targetRoute: { cursor: null, lifecycleStatuses: statuses, limit: currentRoute.limit },
+        })}
       />
     </div>
   );
@@ -175,12 +182,14 @@ export function ProductBrowserStateView({
   onNextPage,
   onPreviousPage,
   onRetry,
+  onLifecycleChange,
   state,
 }: {
   readonly onFirstPage?: () => void;
   readonly onNextPage?: () => void;
   readonly onPreviousPage?: () => void;
   readonly onRetry?: () => void;
+  readonly onLifecycleChange?: (statuses: readonly ("active" | "inactive" | "unknown")[]) => void;
   readonly state: ProductBrowserState;
 }) {
   if (state.kind === "permission_denied") {
@@ -212,11 +221,43 @@ export function ProductBrowserStateView({
         <p className="mb-3 flex items-center gap-2 text-sm text-text-muted"><RefreshCw aria-hidden="true" size={14} /> Loading requested page while preserving the current table.</p>
       ) : null}
       {state.refresh === "failed" ? <p className="mb-3 text-sm text-status-failed">{state.refreshMessage}</p> : null}
+      {(state.kind === "ready" || state.kind === "empty") && onLifecycleChange ? (
+        <LifecycleControls selected={state.currentRoute.lifecycleStatuses} onChange={onLifecycleChange} />
+      ) : null}
       {state.kind === "empty" ? (
         <p className="text-sm text-text-muted">Accepted import rows appear here after a supplier catalog import completes.</p>
       ) : (
         <ProductTable items={state.items} route={state.currentRoute} />
       )}
     </Panel>
+  );
+}
+
+function LifecycleControls({
+  onChange,
+  selected,
+}: {
+  readonly onChange: (statuses: readonly ("active" | "inactive" | "unknown")[]) => void;
+  readonly selected: readonly ("active" | "inactive" | "unknown")[];
+}) {
+  return (
+    <div className="mb-3 flex flex-wrap gap-2" aria-label="Lifecycle filters">
+      {(["active", "unknown", "inactive"] as const).map((status) => {
+        const active = selected.includes(status);
+        return (
+          <button
+            className={`border px-2 py-1 text-xs ${active ? "border-accent-deep bg-surface-subtle text-text-primary" : "border-border text-text-muted"}`}
+            key={status}
+            onClick={() => {
+              const next = active ? selected.filter((item) => item !== status) : [...selected, status];
+              onChange(canonicalLifecycleStatuses(next));
+            }}
+            type="button"
+          >
+            {status}
+          </button>
+        );
+      })}
+    </div>
   );
 }

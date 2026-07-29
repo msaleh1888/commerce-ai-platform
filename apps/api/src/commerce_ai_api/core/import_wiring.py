@@ -4,16 +4,23 @@ from sqlalchemy.orm import Session
 
 from commerce_ai_api.core.config import get_settings
 from commerce_ai_api.db.session import SqlAlchemyUnitOfWork
+from commerce_ai_api.modules.audit.infrastructure.persistence.repositories import SupplierProductLifecycleAuditRepository
+from commerce_ai_api.modules.catalog.application.use_cases import UpsertSupplierProductFromImport
 from commerce_ai_api.modules.catalog.infrastructure.persistence.repositories import SupplierProductRepository
 from commerce_ai_api.modules.catalog_ingestion.application.storage import ImportArtifactStorage
 from commerce_ai_api.modules.catalog_ingestion.application.use_cases import (
+    CreateCatalogSource,
     CreateImport,
     DispatchPendingImportOutbox,
     GetImportDetail,
     ImportTaskPublisher,
+    ListCatalogSources,
     ProcessImport,
 )
-from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.repositories import CatalogImportRepository
+from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.repositories import (
+    CatalogImportRepository,
+    CatalogSourceRepository,
+)
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.providers.memory_artifact_storage import InMemoryImportArtifactStorage
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.providers.celery_task_publisher import CeleryImportTaskPublisher
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.providers.s3_artifact_storage import (
@@ -51,10 +58,19 @@ def build_create_import(
 ) -> CreateImport:
     return CreateImport(
         CatalogImportRepository(db_session),
+        CatalogSourceRepository(db_session),
         artifact_storage or _build_artifact_storage(db_session),
         SqlAlchemyUnitOfWork(db_session),
         build_dispatch_pending_import_outbox(db_session, task_publisher=task_publisher),
     )
+
+
+def build_create_catalog_source(db_session: Session) -> CreateCatalogSource:
+    return CreateCatalogSource(CatalogSourceRepository(db_session), SqlAlchemyUnitOfWork(db_session))
+
+
+def build_list_catalog_sources(db_session: Session) -> ListCatalogSources:
+    return ListCatalogSources(CatalogSourceRepository(db_session), SqlAlchemyUnitOfWork(db_session))
 
 
 def build_dispatch_pending_import_outbox(
@@ -76,11 +92,18 @@ def build_process_import(
 ) -> ProcessImport:
     return ProcessImport(
         CatalogImportRepository(db_session),
-        SupplierProductRepository(db_session),
+        UpsertSupplierProductFromImport(
+            SupplierProductRepository(db_session),
+            SupplierProductLifecycleAuditRepository(db_session),
+        ),
         artifact_storage or _build_artifact_storage(db_session),
         SqlAlchemyUnitOfWork(db_session),
     )
 
 
 def build_get_import_detail(db_session: Session) -> GetImportDetail:
-    return GetImportDetail(CatalogImportRepository(db_session), SupplierProductRepository(db_session))
+    return GetImportDetail(
+        CatalogImportRepository(db_session),
+        SupplierProductRepository(db_session),
+        CatalogSourceRepository(db_session),
+    )

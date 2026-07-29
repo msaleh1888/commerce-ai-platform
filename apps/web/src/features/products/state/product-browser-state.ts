@@ -1,7 +1,7 @@
 import { ApiClientError } from "@/lib/api-client";
 
 import type { ProductListResponse } from "../schemas/view-model";
-import type { ProductBrowserRoute } from "./product-browser-route";
+import { DEFAULT_PRODUCT_LIFECYCLE_STATUSES, type ProductBrowserRoute } from "./product-browser-route";
 
 export type ProductBrowserTransition = {
   readonly direction: "replace" | "next" | "previous";
@@ -51,7 +51,7 @@ export function toProductBrowserReadyState(
   const currentRoute =
     typeof currentRouteOrCursor === "object" && currentRouteOrCursor !== null
       ? currentRouteOrCursor
-      : { cursor: currentRouteOrCursor, limit: response.limit };
+      : { cursor: currentRouteOrCursor, lifecycleStatuses: DEFAULT_PRODUCT_LIFECYCLE_STATUSES, limit: response.limit };
   return {
     kind: response.items.length === 0 ? "empty" : "ready",
     tenantId,

@@ -22,6 +22,7 @@ export function searchProducts(options: {
   if (options.filters?.currency) params.set("currency", options.filters.currency);
   if (options.filters?.minPrice) params.set("minPrice", options.filters.minPrice);
   if (options.filters?.maxPrice) params.set("maxPrice", options.filters.maxPrice);
+  for (const status of options.filters?.lifecycleStatuses ?? ["active", "unknown"]) params.append("lifecycleStatus", status);
   if (options.cursor) params.set("cursor", options.cursor);
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   return requestJson(`/search/products?${params.toString()}`, { signal: options.signal }, decodeSearchResponse);

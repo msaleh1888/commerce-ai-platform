@@ -1,13 +1,30 @@
 import { ApiClientError, requestJson } from "@/lib/api-client";
 
-import { decodeImportDetail, type ImportDetail } from "../schemas/view-model";
+import { decodeCatalogSources, decodeImportDetail, type CatalogSource, type ImportDetail } from "../schemas/view-model";
 
 export type CatalogUploadResult =
   | { readonly id: string; readonly kind: "created"; readonly status: string; readonly tenantId: string }
   | { readonly id: string; readonly kind: "duplicate"; readonly message: string; readonly status: ImportDetail["status"] };
 
-export async function uploadSupplierCatalog(file: File): Promise<CatalogUploadResult> {
+export async function listCatalogSources(options: { readonly signal?: AbortSignal } = {}): Promise<readonly CatalogSource[]> {
+  return requestJson("/imports/sources", { signal: options.signal }, decodeCatalogSources);
+}
+
+export async function createCatalogSource(displayName: string): Promise<CatalogSource> {
+  return requestJson(
+    "/imports/sources",
+    {
+      body: JSON.stringify({ displayName, operationId: `source_${crypto.randomUUID()}` }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    },
+    (value) => decodeCatalogSources({ items: [value] })[0],
+  );
+}
+
+export async function uploadSupplierCatalog(file: File, catalogSourceId: string): Promise<CatalogUploadResult> {
   const body = new FormData();
+  body.append("catalogSourceId", catalogSourceId);
   body.append("file", normalizeCatalogUploadFile(file));
   try {
     const created = await requestJson("/imports", {

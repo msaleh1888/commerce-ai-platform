@@ -15,7 +15,7 @@ from commerce_ai_api.db.model_registry import load_persistence_models
 from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentQuery, SupplierProductFilterDTO
 from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel
 from commerce_ai_api.modules.catalog.infrastructure.persistence.repositories import SupplierProductRepository
-from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.models import CatalogImportModel
+from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.models import CatalogImportModel, CatalogSourceModel
 from commerce_ai_api.modules.tenancy.infrastructure.persistence.models import TenantModel
 
 
@@ -49,13 +49,27 @@ def _postgres_session() -> Iterator[Session]:
 
 
 def _seed_tenant(session: Session, tenant_id: str) -> None:
+    source_id = f"catalog_source_legacy_{tenant_id}"
     session.add(TenantModel(id=tenant_id, name=tenant_id, slug=tenant_id, created_at=_NOW))
+    session.flush()
+    session.add(
+        CatalogSourceModel(
+            id=source_id,
+            tenant_id=tenant_id,
+            normalized_display_name="browser upload",
+            display_name="Browser Upload",
+            active=True,
+            created_by_actor_id="system_test",
+            create_operation_id=f"operation_source_{tenant_id}",
+            created_at=_NOW,
+        )
+    )
     session.flush()
     session.add(
         CatalogImportModel(
             id=f"import_{tenant_id}",
             tenant_id=tenant_id,
-            source_id="browser_upload",
+            source_id=source_id,
             original_filename=f"{tenant_id}.csv",
             content_type="text/csv",
             artifact_key=f"imports/{tenant_id}/catalog.csv",
@@ -87,9 +101,13 @@ def _product(
     currency: str = "USD",
     updated_at: datetime = _NOW,
 ) -> SupplierProductModel:
+    source_id = f"catalog_source_legacy_{tenant_id}"
     return SupplierProductModel(
         id=product_id,
         tenant_id=tenant_id,
+        catalog_source_id=source_id,
+        normalized_supplier_sku=" ".join(sku.strip().split()).casefold(),
+        lifecycle_status="unknown",
         import_id=f"import_{tenant_id}",
         source_row_number=row,
         supplier_sku=sku,

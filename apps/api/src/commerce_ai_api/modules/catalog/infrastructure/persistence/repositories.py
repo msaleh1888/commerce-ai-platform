@@ -18,9 +18,11 @@ from commerce_ai_api.modules.catalog.application.dtos import (
     SearchFilterOptionDTO,
     SupplierProductPageDTO,
     SupplierProductViewDTO,
+    SupplierProductLifecycleTransitionDTO,
     UpsertSupplierProductCommand,
+    UpsertSupplierProductResultDTO,
 )
-from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel
+from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel, SupplierProductObservationModel
 
 
 class _FilterOptionSqlSpec(NamedTuple):
@@ -49,52 +51,117 @@ _FILTER_OPTION_SQL_SPECS = {
 _WHITESPACE_PATTERN = re.compile(r"\s+")
 
 
+def _normalize_supplier_sku(supplier_sku: str) -> str:
+    normalized = _WHITESPACE_PATTERN.sub(" ", supplier_sku.strip()).casefold()
+    if not normalized:
+        raise ValueError("Supplier SKU is required.")
+    return normalized
+
+
 class SupplierProductRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def upsert_from_import(self, command: UpsertSupplierProductCommand) -> None:
+    def upsert_from_import(self, command: UpsertSupplierProductCommand) -> UpsertSupplierProductResultDTO:
+        normalized_supplier_sku = _normalize_supplier_sku(command.supplier_sku)
+        observation = self._session.scalar(
+            select(SupplierProductObservationModel).where(
+                SupplierProductObservationModel.tenant_id == command.tenant_id,
+                SupplierProductObservationModel.import_id == command.import_id,
+                SupplierProductObservationModel.source_row_number == command.source_row_number,
+            )
+        )
+        if observation is not None:
+            return UpsertSupplierProductResultDTO(
+                supplier_product_id=observation.supplier_product_id,
+                lifecycle_transition=None,
+            )
         existing = self._session.scalar(
             select(SupplierProductModel).where(
                 SupplierProductModel.tenant_id == command.tenant_id,
-                SupplierProductModel.import_id == command.import_id,
-                SupplierProductModel.source_row_number == command.source_row_number,
+                SupplierProductModel.catalog_source_id == command.catalog_source_id,
+                SupplierProductModel.normalized_supplier_sku == normalized_supplier_sku,
             )
         )
         now = datetime.now(UTC)
+        prior_status = existing.lifecycle_status if existing is not None else None
         if existing is None:
-            self._session.add(
-                SupplierProductModel(
-                    id=f"supplier_product_{uuid4().hex}",
-                    tenant_id=command.tenant_id,
-                    import_id=command.import_id,
-                    source_row_number=command.source_row_number,
-                    supplier_sku=command.supplier_sku,
-                    title=command.title,
-                    brand=command.brand,
-                    category=command.category,
-                    price=command.price,
-                    currency=command.currency,
-                    gtin=command.gtin,
-                    manufacturer_part_number=command.manufacturer_part_number,
-                    raw_source=command.raw_source,
-                    provenance=command.provenance,
-                    created_at=now,
-                    updated_at=now,
-                )
+            existing = SupplierProductModel(
+                id=f"supplier_product_{uuid4().hex}",
+                tenant_id=command.tenant_id,
+                catalog_source_id=command.catalog_source_id,
+                normalized_supplier_sku=normalized_supplier_sku,
+                lifecycle_status=command.lifecycle_status,
+                import_id=command.import_id,
+                source_row_number=command.source_row_number,
+                supplier_sku=command.supplier_sku,
+                title=command.title,
+                brand=command.brand,
+                category=command.category,
+                price=command.price,
+                currency=command.currency,
+                gtin=command.gtin,
+                manufacturer_part_number=command.manufacturer_part_number,
+                raw_source=command.raw_source,
+                provenance=command.provenance,
+                created_at=now,
+                updated_at=now,
             )
-            return
-        existing.supplier_sku = command.supplier_sku
-        existing.title = command.title
-        existing.brand = command.brand
-        existing.category = command.category
-        existing.price = command.price
-        existing.currency = command.currency
-        existing.gtin = command.gtin
-        existing.manufacturer_part_number = command.manufacturer_part_number
-        existing.raw_source = command.raw_source
-        existing.provenance = command.provenance
-        existing.updated_at = now
+            self._session.add(existing)
+            self._session.flush()
+        else:
+            existing.import_id = command.import_id
+            existing.source_row_number = command.source_row_number
+            existing.supplier_sku = command.supplier_sku
+            existing.title = command.title
+            existing.brand = command.brand
+            existing.category = command.category
+            existing.price = command.price
+            existing.currency = command.currency
+            existing.gtin = command.gtin
+            existing.manufacturer_part_number = command.manufacturer_part_number
+            existing.lifecycle_status = command.lifecycle_status
+            existing.raw_source = command.raw_source
+            existing.provenance = command.provenance
+            existing.updated_at = now
+
+        self._session.add(
+            SupplierProductObservationModel(
+                id=f"supplier_product_observation_{uuid4().hex}",
+                tenant_id=command.tenant_id,
+                supplier_product_id=existing.id,
+                catalog_source_id=command.catalog_source_id,
+                import_id=command.import_id,
+                source_row_number=command.source_row_number,
+                supplier_sku=command.supplier_sku,
+                normalized_supplier_sku=normalized_supplier_sku,
+                title=command.title,
+                brand=command.brand,
+                category=command.category,
+                price=command.price,
+                currency=command.currency,
+                gtin=command.gtin,
+                manufacturer_part_number=command.manufacturer_part_number,
+                lifecycle_status=command.lifecycle_status,
+                raw_source=command.raw_source,
+                provenance=command.provenance,
+                observed_at=now,
+            )
+        )
+        transition = None
+        if prior_status != command.lifecycle_status:
+            transition = SupplierProductLifecycleTransitionDTO(
+                tenant_id=command.tenant_id,
+                supplier_product_id=existing.id,
+                catalog_source_id=command.catalog_source_id,
+                import_id=command.import_id,
+                source_row_number=command.source_row_number,
+                prior_status=prior_status,
+                new_status=command.lifecycle_status,
+                operation_id=command.operation_id,
+                correlation_id=command.correlation_id,
+            )
+        return UpsertSupplierProductResultDTO(supplier_product_id=existing.id, lifecycle_transition=transition)
 
     def list_for_import(self, *, tenant_id: str, import_id: str, after_row: int | None, limit: int) -> SupplierProductPageDTO:
         statement = select(SupplierProductModel).where(SupplierProductModel.tenant_id == tenant_id, SupplierProductModel.import_id == import_id)
@@ -110,6 +177,9 @@ class SupplierProductRepository:
                     import_id=product.import_id,
                     source_row_number=product.source_row_number,
                     supplier_sku=product.supplier_sku,
+                    catalog_source_id=product.catalog_source_id,
+                    catalog_source_display_name=None,
+                    lifecycle_status=product.lifecycle_status,
                     title=product.title,
                     brand=product.brand,
                     category=product.category,
@@ -133,10 +203,12 @@ class SupplierProductRepository:
         as_of: datetime,
         last_updated_at: datetime | None,
         last_id: str | None,
+        lifecycle_statuses: tuple[str, ...],
         limit: int,
     ) -> ProductBrowserPageDTO:
         statement = select(SupplierProductModel).where(
             SupplierProductModel.tenant_id == tenant_id,
+            SupplierProductModel.lifecycle_status.in_(lifecycle_statuses),
             SupplierProductModel.updated_at <= as_of,
         )
         if last_updated_at is not None and last_id is not None:
@@ -167,6 +239,9 @@ class SupplierProductRepository:
             id=product.id,
             title=product.title,
             supplier_sku=product.supplier_sku,
+            catalog_source_id=product.catalog_source_id,
+            catalog_source_display_name=None,
+            lifecycle_status=product.lifecycle_status,
             brand=product.brand,
             category=product.category,
             price=product.price,
@@ -225,7 +300,8 @@ class SupplierProductRepository:
                 """
                 WITH lexical_query AS (SELECT plainto_tsquery('simple', :normalized_query) AS tsq),
                 ranked AS (
-                    SELECT p.id AS product_id, p.title, p.supplier_sku, p.brand, p.category, p.price, p.currency,
+                    SELECT p.id AS product_id, p.title, p.supplier_sku, p.catalog_source_id, p.lifecycle_status,
+                           p.brand, p.category, p.price, p.currency,
                            p.import_id, p.source_row_number,
                            ts_rank_cd((
                                setweight(to_tsvector('simple', coalesce(p.title, '')), 'A') ||
@@ -245,6 +321,7 @@ class SupplierProductRepository:
                     CROSS JOIN lexical_query q
                     WHERE p.tenant_id = :tenant_id
                       AND p.updated_at <= :as_of
+                      AND p.lifecycle_status = ANY(:lifecycle_statuses)
                       AND (
                           CAST(:has_brand_filter AS boolean) IS false
                           OR lower(regexp_replace(btrim(p.brand), '\\s+', ' ', 'g')) = ANY(:brand_keys)
@@ -284,6 +361,7 @@ class SupplierProductRepository:
                 "currency": query.filters.currency,
                 "min_price": query.filters.min_price,
                 "max_price": query.filters.max_price,
+                "lifecycle_statuses": list(query.filters.lifecycle_statuses),
                 "cursor_rank": query.cursor_rank,
                 "cursor_product_id": query.cursor_product_id,
                 "limit_plus_one": query.limit + 1,
@@ -312,6 +390,9 @@ def _to_lexical_match(row) -> LexicalDocumentMatchDTO:
         product_id=row["product_id"],
         title=row["title"],
         supplier_sku=row["supplier_sku"],
+        catalog_source_id=row["catalog_source_id"],
+        catalog_source_display_name=None,
+        lifecycle_status=row["lifecycle_status"],
         brand=row["brand"],
         category=row["category"],
         price=row["price"],
@@ -328,6 +409,9 @@ def _to_browser_item(product: SupplierProductModel) -> ProductBrowserItemDTO:
         id=product.id,
         title=product.title,
         supplier_sku=product.supplier_sku,
+        catalog_source_id=product.catalog_source_id,
+        catalog_source_display_name=None,
+        lifecycle_status=product.lifecycle_status,
         brand=product.brand,
         category=product.category,
         price=product.price,

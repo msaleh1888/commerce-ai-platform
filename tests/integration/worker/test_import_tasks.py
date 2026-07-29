@@ -100,6 +100,15 @@ def _seed_identity(session: Session) -> None:
     session.commit()
 
 
+def _create_source(client: TestClient) -> dict:
+    response = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
 def test_process_import_completes_one_tenant_scoped_supplier_product_on_duplicate_delivery(tmp_path, monkeypatch) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'worker-import.db'}"
     monkeypatch.setenv("COMMERCE_AI_WORKER_DATABASE_URL", database_url)
@@ -113,8 +122,10 @@ def test_process_import_completes_one_tenant_scoped_supplier_product_on_duplicat
     _seed_identity(session)
     login = client.post("/auth/login", json={"email": "nora.manager@northstar.example", "password": _PASSWORD})
     assert login.status_code == 200
+    source = _create_source(client)
     upload = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "northstar-products.csv",
@@ -155,7 +166,7 @@ def test_process_import_completes_one_tenant_scoped_supplier_product_on_duplicat
     assert product.tenant_id == "tenant_northstar"
     assert product.supplier_sku == "SKU-1"
     assert product.raw_source["mpn"] == "MPN-1"
-    assert product.provenance["mappingVersion"] == "m3_supplier_v1"
+    assert product.provenance["mappingVersion"] == "m4_supplier_v1"
 
 
 def test_active_processing_lease_retries_without_duplicate_effective_work(tmp_path, monkeypatch) -> None:
@@ -170,8 +181,10 @@ def test_active_processing_lease_retries_without_duplicate_effective_work(tmp_pa
     )
     _seed_identity(session)
     assert client.post("/auth/login", json={"email": "nora.manager@northstar.example", "password": _PASSWORD}).status_code == 200
+    source = _create_source(client)
     upload = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "northstar-products.csv",
@@ -250,8 +263,10 @@ def test_permanent_processing_error_marks_the_whole_import_failed(tmp_path, monk
     )
     _seed_identity(session)
     assert client.post("/auth/login", json={"email": "nora.manager@northstar.example", "password": _PASSWORD}).status_code == 200
+    source = _create_source(client)
     upload = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "invalid-price.csv",
@@ -284,6 +299,118 @@ def test_permanent_processing_error_marks_the_whole_import_failed(tmp_path, monk
     ) == 1
 
 
+def test_invalid_availability_status_is_a_safe_row_rejection_and_mixed_import_is_partial(tmp_path, monkeypatch) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'worker-import-partial-availability.db'}"
+    monkeypatch.setenv("COMMERCE_AI_WORKER_DATABASE_URL", database_url)
+    get_worker_settings.cache_clear()
+    client, session, storage = _client(database_url)
+    monkeypatch.setattr(
+        import_tasks,
+        "resolve_process_import_use_case",
+        lambda db_session: build_process_import(db_session, artifact_storage=storage),
+    )
+    _seed_identity(session)
+    assert client.post("/auth/login", json={"email": "nora.manager@northstar.example", "password": _PASSWORD}).status_code == 200
+    source = _create_source(client)
+    upload = client.post(
+        "/imports",
+        data={"catalogSourceId": source["id"]},
+        files={
+            "file": (
+                "mixed-availability.csv",
+                b"supplier_sku,title,price,currency,availability_status\n"
+                b"SKU-A,Active Shoe,89.99,USD,active\n"
+                b"SKU-X,Invalid Shoe,79.99,USD,retired\n"
+                b"SKU-U,Unknown Shoe,69.99,USD,\n",
+                "text/csv",
+            )
+        },
+    )
+    assert upload.status_code == 202
+    import_id = upload.json()["id"]
+    stored_import = session.get(import_models.CatalogImportModel, import_id)
+    assert stored_import is not None
+
+    result = process_import.run(
+        import_id=import_id,
+        tenant_id="tenant_northstar",
+        operation_id=stored_import.operation_id,
+        correlation_id=stored_import.correlation_id,
+    )
+
+    session.expire_all()
+    partial_import = session.get(import_models.CatalogImportModel, import_id)
+    assert result == {"importId": import_id, "tenantId": "tenant_northstar", "status": "partial", "acceptedCount": 2}
+    assert partial_import.status == "partial"
+    assert partial_import.accepted_count == 2
+    assert partial_import.rejected_count == 1
+    assert session.scalar(select(func.count()).select_from(catalog_models.SupplierProductModel)) == 2
+    assert session.scalar(
+        select(func.count()).select_from(import_models.ImportRowOutcomeModel).where(
+            import_models.ImportRowOutcomeModel.import_id == import_id,
+            import_models.ImportRowOutcomeModel.outcome == "rejected",
+            import_models.ImportRowOutcomeModel.reason_code == "unsupported_availability_status",
+        )
+    ) == 1
+    detail = client.get(f"/imports/{import_id}")
+    assert detail.status_code == 200
+    assert detail.json()["rowFailures"] == [
+        {
+            "sourceRowNumber": 2,
+            "reasonCode": "unsupported_availability_status",
+            "evidenceReference": "row:2",
+        }
+    ]
+    assert "retired" not in str(detail.json()["rowFailures"])
+
+
+def test_all_invalid_availability_rows_fail_with_durable_rejections(tmp_path, monkeypatch) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'worker-import-invalid-availability.db'}"
+    monkeypatch.setenv("COMMERCE_AI_WORKER_DATABASE_URL", database_url)
+    get_worker_settings.cache_clear()
+    client, session, storage = _client(database_url)
+    monkeypatch.setattr(
+        import_tasks,
+        "resolve_process_import_use_case",
+        lambda db_session: build_process_import(db_session, artifact_storage=storage),
+    )
+    _seed_identity(session)
+    assert client.post("/auth/login", json={"email": "nora.manager@northstar.example", "password": _PASSWORD}).status_code == 200
+    source = _create_source(client)
+    upload = client.post(
+        "/imports",
+        data={"catalogSourceId": source["id"]},
+        files={
+            "file": (
+                "invalid-availability.csv",
+                b"supplier_sku,title,price,currency,availability_status\n"
+                b"SKU-X,Invalid Shoe,79.99,USD,retired\n",
+                "text/csv",
+            )
+        },
+    )
+    assert upload.status_code == 202
+    import_id = upload.json()["id"]
+    stored_import = session.get(import_models.CatalogImportModel, import_id)
+    assert stored_import is not None
+
+    result = process_import.run(
+        import_id=import_id,
+        tenant_id="tenant_northstar",
+        operation_id=stored_import.operation_id,
+        correlation_id=stored_import.correlation_id,
+    )
+
+    session.expire_all()
+    failed_import = session.get(import_models.CatalogImportModel, import_id)
+    assert result == {"importId": import_id, "tenantId": "tenant_northstar", "status": "failed", "acceptedCount": 0}
+    assert failed_import.status == "failed"
+    assert failed_import.accepted_count == 0
+    assert failed_import.rejected_count == 1
+    assert session.scalar(select(func.count()).select_from(catalog_models.SupplierProductModel)) == 0
+    assert session.scalar(select(func.count()).select_from(import_models.ImportRowOutcomeModel)) == 1
+
+
 def test_redelivery_reclaims_an_expired_processing_lease(tmp_path, monkeypatch) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'worker-import-stale-lease.db'}"
     monkeypatch.setenv("COMMERCE_AI_WORKER_DATABASE_URL", database_url)
@@ -296,8 +423,10 @@ def test_redelivery_reclaims_an_expired_processing_lease(tmp_path, monkeypatch) 
     )
     _seed_identity(session)
     assert client.post("/auth/login", json={"email": "nora.manager@northstar.example", "password": _PASSWORD}).status_code == 200
+    source = _create_source(client)
     upload = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "stale-lease.csv",

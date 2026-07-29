@@ -16,6 +16,7 @@ from commerce_ai_api.api.schemas.search import SearchFilterOptionsResponse, Sear
 from commerce_ai_api.db.base import Base
 from commerce_ai_api.main import create_app
 from commerce_ai_api.modules.catalog.application.dtos import LexicalDocumentMatchDTO, LexicalDocumentPageDTO, SearchFilterOptionDTO
+from commerce_ai_api.modules.catalog_ingestion.application.dtos import CatalogSourceDisplayDTO
 from commerce_ai_api.modules.identity.application.errors import AuthorizationDeniedError
 from commerce_ai_api.modules.identity.application.use_cases import RequireCapability
 from commerce_ai_api.modules.identity.domain.entities import User
@@ -50,11 +51,29 @@ class RecordingCatalogReader:
         )
 
 
+class RecordingSourceDisplayReader:
+    def __init__(self) -> None:
+        self.queries = []
+
+    def get_display_names(self, *, tenant_id: str, source_ids: tuple[str, ...]) -> dict[str, CatalogSourceDisplayDTO]:
+        self.queries.append({"tenant_id": tenant_id, "source_ids": source_ids})
+        if tenant_id != "tenant_northstar":
+            return {}
+        return {
+            "catalog_source_main": CatalogSourceDisplayDTO(
+                id="catalog_source_main",
+                display_name="Northstar Main Feed",
+            )
+        }
+
+
 def _match(product_id: str = "supplier_product_1") -> LexicalDocumentMatchDTO:
     return LexicalDocumentMatchDTO(
         product_id=product_id,
         title="Trail Shoe",
         supplier_sku="SKU-1",
+        catalog_source_id="catalog_source_main",
+        lifecycle_status="active",
         brand="Northstar",
         category="Footwear",
         price=Decimal("89.99"),
@@ -66,7 +85,10 @@ def _match(product_id: str = "supplier_product_1") -> LexicalDocumentMatchDTO:
     )
 
 
-def _client(reader: RecordingCatalogReader | None = None) -> tuple[TestClient, Session, RecordingCatalogReader]:
+def _client(
+    reader: RecordingCatalogReader | None = None,
+    source_display_reader: RecordingSourceDisplayReader | None = None,
+) -> tuple[TestClient, Session, RecordingCatalogReader, RecordingSourceDisplayReader]:
     engine = create_engine(
         "sqlite+pysqlite://",
         connect_args={"check_same_thread": False},
@@ -77,6 +99,7 @@ def _client(reader: RecordingCatalogReader | None = None) -> tuple[TestClient, S
     session = session_factory()
     app = create_app()
     catalog_reader = reader or RecordingCatalogReader(LexicalDocumentPageDTO(items=(_match(),), has_next_page=False))
+    display_reader = source_display_reader or RecordingSourceDisplayReader()
 
     def override_db_session() -> Iterator[Session]:
         yield session
@@ -84,10 +107,11 @@ def _client(reader: RecordingCatalogReader | None = None) -> tuple[TestClient, S
     app.dependency_overrides[get_db_session] = override_db_session
     app.dependency_overrides[search_products_use_case] = lambda: SearchProducts(
         catalog_reader,
+        display_reader,
         clock=lambda: _NOW,
     )
     app.dependency_overrides[filter_options_use_case] = lambda: SuggestSearchFilterOptions(catalog_reader)
-    return TestClient(app), session, catalog_reader
+    return TestClient(app), session, catalog_reader, display_reader
 
 
 def _seed_identity(session: Session, *, role: Role = Role.CATALOG_MANAGER) -> None:
@@ -124,7 +148,7 @@ def _login(client: TestClient) -> None:
 
 
 def test_authorized_search_returns_lexical_results_for_active_tenant() -> None:
-    client, session, reader = _client()
+    client, session, reader, display_reader = _client()
     _seed_identity(session)
     _login(client)
 
@@ -140,6 +164,9 @@ def test_authorized_search_returns_lexical_results_for_active_tenant() -> None:
         "position": 1,
         "title": "Trail Shoe",
         "supplierSku": "SKU-1",
+        "catalogSourceId": "catalog_source_main",
+        "catalogSourceDisplayName": "Northstar Main Feed",
+        "lifecycleStatus": "active",
         "brand": "Northstar",
         "category": "Footwear",
         "price": "89.99",
@@ -154,6 +181,9 @@ def test_authorized_search_returns_lexical_results_for_active_tenant() -> None:
         "position",
         "title",
         "supplierSku",
+        "catalogSourceId",
+        "catalogSourceDisplayName",
+        "lifecycleStatus",
         "brand",
         "category",
         "price",
@@ -168,12 +198,15 @@ def test_authorized_search_returns_lexical_results_for_active_tenant() -> None:
     assert "provenance" not in body["items"][0]
     assert "_sa_instance_state" not in body["items"][0]
     assert reader.queries[0].tenant_id == "tenant_northstar"
+    assert display_reader.queries == [
+        {"tenant_id": "tenant_northstar", "source_ids": ("catalog_source_main",)}
+    ]
     route = next(route for route in search_router.routes if getattr(route, "path", None) == "/search/products")
     assert getattr(route, "response_model", None) is SearchProductsResponse
 
 
 def test_search_products_accepts_typed_filters_and_repeated_values() -> None:
-    client, session, reader = _client()
+    client, session, reader, _display_reader = _client()
     _seed_identity(session)
     _login(client)
 
@@ -190,9 +223,20 @@ def test_search_products_accepts_typed_filters_and_repeated_values() -> None:
     assert filters.max_price == Decimal("100.00")
 
 
+def test_search_products_accepts_explicit_lifecycle_filter_set() -> None:
+    client, session, reader, _display_reader = _client()
+    _seed_identity(session)
+    _login(client)
+
+    response = client.get("/search/products?q=trail&lifecycleStatus=inactive&lifecycleStatus=active")
+
+    assert response.status_code == 200
+    assert reader.queries[0].filters.lifecycle_statuses == ("active", "inactive")
+
+
 def test_search_returns_zero_results_without_cross_tenant_leak() -> None:
     reader = RecordingCatalogReader(LexicalDocumentPageDTO(items=(), has_next_page=False))
-    client, session, _reader = _client(reader)
+    client, session, _reader, display_reader = _client(reader)
     _seed_identity(session)
     _login(client)
 
@@ -201,10 +245,11 @@ def test_search_returns_zero_results_without_cross_tenant_leak() -> None:
     assert response.status_code == 200
     assert response.json()["items"] == []
     assert _reader.queries[0].tenant_id == "tenant_northstar"
+    assert display_reader.queries == [{"tenant_id": "tenant_northstar", "source_ids": ()}]
 
 
 def test_search_rejects_invalid_filters_as_typed_422() -> None:
-    client, session, reader = _client()
+    client, session, reader, _display_reader = _client()
     _seed_identity(session)
     _login(client)
 
@@ -220,7 +265,7 @@ def test_search_rejects_invalid_filters_as_typed_422() -> None:
 
 @pytest.mark.parametrize("price", ["NaN", "sNaN", "Infinity", "-Infinity"])
 def test_search_rejects_non_finite_price_filters_as_typed_422(price: str) -> None:
-    client, session, reader = _client()
+    client, session, reader, _display_reader = _client()
     _seed_identity(session)
     _login(client)
 
@@ -235,7 +280,7 @@ def test_search_rejects_non_finite_price_filters_as_typed_422(price: str) -> Non
 
 
 def test_search_rejects_blank_query_invalid_cursor_unauthenticated_and_denied(monkeypatch: pytest.MonkeyPatch) -> None:
-    client, session, _reader = _client()
+    client, session, _reader, _display_reader = _client()
     _seed_identity(session)
 
     assert client.get("/search/products?q=trail").status_code == 401
@@ -257,7 +302,7 @@ def test_search_rejects_blank_query_invalid_cursor_unauthenticated_and_denied(mo
 
 
 def test_filter_options_return_tenant_scoped_safe_payload_and_route_model() -> None:
-    client, session, reader = _client()
+    client, session, reader, _display_reader = _client()
     _seed_identity(session)
     _login(client)
 
@@ -275,7 +320,7 @@ def test_filter_options_return_tenant_scoped_safe_payload_and_route_model() -> N
 
 
 def test_filter_options_reject_invalid_input_unauthenticated_and_denied(monkeypatch: pytest.MonkeyPatch) -> None:
-    client, session, _reader = _client()
+    client, session, _reader, _display_reader = _client()
     _seed_identity(session)
 
     assert client.get("/search/filter-options?field=brand").status_code == 401

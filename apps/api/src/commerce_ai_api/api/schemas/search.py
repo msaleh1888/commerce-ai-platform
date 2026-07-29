@@ -20,6 +20,9 @@ class SearchResultItemResponse(BaseModel):
     position: int = Field(ge=1)
     title: str
     supplierSku: str
+    catalogSourceId: str
+    catalogSourceDisplayName: str | None
+    lifecycleStatus: str
     brand: str | None
     category: str | None
     price: str

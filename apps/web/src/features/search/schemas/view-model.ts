@@ -3,6 +3,9 @@ export type SearchResultItem = {
   readonly position: number;
   readonly title: string;
   readonly supplierSku: string;
+  readonly catalogSourceId: string;
+  readonly catalogSourceDisplayName: string | null;
+  readonly lifecycleStatus: "active" | "inactive" | "unknown";
   readonly brand: string | null;
   readonly category: string | null;
   readonly price: string;
@@ -50,6 +53,9 @@ function decodeItem(value: unknown): SearchResultItem {
     typeof value.position !== "number" ||
     typeof value.title !== "string" ||
     typeof value.supplierSku !== "string" ||
+    typeof value.catalogSourceId !== "string" ||
+    !isNullableString(value.catalogSourceDisplayName) ||
+    !["active", "inactive", "unknown"].includes(String(value.lifecycleStatus)) ||
     !isNullableString(value.brand) ||
     !isNullableString(value.category) ||
     typeof value.price !== "string" ||

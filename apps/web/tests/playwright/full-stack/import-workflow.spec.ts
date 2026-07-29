@@ -1,9 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 
 
-const fixtureDirectory = path.resolve(process.cwd(), "..", "..", "datasets", "fixtures");
 const password = process.env.COMMERCE_AI_E2E_PASSWORD ?? "local-only-test-password";
 
 test("customer signs in and observes successful and failed asynchronous imports", async ({ page }, testInfo) => {
@@ -16,9 +13,17 @@ test("customer signs in and observes successful and failed asynchronous imports"
   await expect(page.getByRole("heading", { name: "Supplier Imports" })).toBeVisible();
 
   const suffix = `${testInfo.project.name}-${Date.now()}`.toUpperCase();
-  const validFixture = (await readFile(path.join(fixtureDirectory, "manual-valid-catalog-import.csv"), "utf8"))
-    .replace("SKU-M3-001", `SKU-M3-${suffix}`)
-    .replace("MPN-M3-001", `MPN-M3-${suffix}`);
+  const sourceName = `M4 Source ${suffix}`;
+  await page.getByPlaceholder("New source name").fill(sourceName);
+  await page.getByRole("button", { name: "Create source" }).click();
+  await expect(page.getByLabel("Catalog source")).toHaveValue(/catalog_source_/);
+
+  const validFixture = [
+    "supplier_sku,title,brand,category,price,currency,gtin,mpn,availability_status",
+    `SKU-M4-ACTIVE-${suffix},M4 Active Trail Shoe ${suffix},Northstar,Footwear,89.99,USD,1234567890123,MPN-M4-ACTIVE-${suffix},active`,
+    `SKU-M4-INACTIVE-${suffix},M4 Inactive Trail Shoe ${suffix},Northstar,Footwear,79.99,USD,1234567890124,MPN-M4-INACTIVE-${suffix},inactive`,
+    `SKU-M4-UNKNOWN-${suffix},M4 Unknown Trail Shoe ${suffix},Northstar,Footwear,69.99,USD,1234567890125,MPN-M4-UNKNOWN-${suffix},`,
+  ].join("\n");
   const validFilename = `manual-valid-catalog-import-${testInfo.project.name}.csv`;
   await page.getByLabel("Catalog file").setInputFiles({
     buffer: Buffer.from(validFixture),
@@ -31,8 +36,13 @@ test("customer signs in and observes successful and failed asynchronous imports"
   const validPanel = page.locator("section").filter({ has: page.getByRole("heading", { name: validFilename }) });
   await expect(validPanel.getByText(/queued|processing|completed/, { exact: true })).toBeVisible();
   await expect(validPanel.getByText("completed", { exact: true })).toBeVisible({ timeout: 45_000 });
-  await expect(validPanel.getByText("1 accepted, 0 rejected", { exact: true })).toBeVisible();
-  await expect(validPanel.getByText(`SKU-M3-${suffix}`, { exact: true })).toBeVisible();
+  await expect(validPanel.getByText("3 accepted, 0 rejected", { exact: true })).toBeVisible();
+  await expect(validPanel.getByText(`SKU-M4-ACTIVE-${suffix}`, { exact: true })).toBeVisible();
+  await expect(validPanel.getByText(`SKU-M4-INACTIVE-${suffix}`, { exact: true })).toBeVisible();
+  await expect(validPanel.getByText(`SKU-M4-UNKNOWN-${suffix}`, { exact: true })).toBeVisible();
+  await expect(validPanel.getByText("active", { exact: true }).first()).toBeVisible();
+  await expect(validPanel.getByText("inactive", { exact: true }).first()).toBeVisible();
+  await expect(validPanel.getByText("unknown", { exact: true }).first()).toBeVisible();
 
   await page.getByLabel("Catalog file").setInputFiles({
     buffer: Buffer.from(validFixture),
@@ -48,6 +58,7 @@ test("customer signs in and observes successful and failed asynchronous imports"
   const provenancePanel = page.locator("section").filter({
     has: page.getByRole("heading", { name: "Provenance" }),
   });
+  await expect(provenancePanel.getByText(sourceName, { exact: true })).toBeVisible();
   for (const panel of [validPanel, provenancePanel]) {
     const widths = await panel.evaluate((element) => ({
       clientWidth: element.clientWidth,
@@ -73,9 +84,10 @@ test("customer signs in and observes successful and failed asynchronous imports"
     await expect(page.getByRole("heading", { name: validFilename })).toBeVisible();
   }
 
-  const failedFixture = (await readFile(path.join(fixtureDirectory, "manual-failed-catalog-import.csv"), "utf8"))
-    .replace("SKU-M3-FAILED-001", `SKU-M3-FAILED-${suffix}`)
-    .replace("MPN-M3-FAILED-001", `MPN-M3-FAILED-${suffix}`);
+  const failedFixture = [
+    "supplier_sku,title,brand,category,price,currency,gtin,mpn,availability_status",
+    `SKU-M4-FAILED-${suffix},M4 Failed Trail Shoe ${suffix},Northstar,Footwear,89.99,USD,1234567890999,MPN-M4-FAILED-${suffix},retired`,
+  ].join("\n");
   const failedFilename = `manual-failed-catalog-import-${testInfo.project.name}.csv`;
   await page.getByLabel("Catalog file").setInputFiles({
     buffer: Buffer.from(failedFixture),
@@ -86,7 +98,9 @@ test("customer signs in and observes successful and failed asynchronous imports"
   await expect(page.getByRole("heading", { name: failedFilename })).toBeVisible();
   const failedPanel = page.locator("section").filter({ has: page.getByRole("heading", { name: failedFilename }) });
   await expect(failedPanel.getByText("failed", { exact: true })).toBeVisible({ timeout: 45_000 });
-  await expect(page.getByText("Import content could not be processed safely.", { exact: true })).toBeVisible();
+  await expect(failedPanel.getByRole("heading", { name: "Rejected rows" })).toBeVisible();
+  await expect(failedPanel.getByText(/unsupported_availability_status/)).toBeVisible();
+  await expect(failedPanel.getByText(/row:1/)).toBeVisible();
 
   const selectedUrl = page.url();
   await page.reload();

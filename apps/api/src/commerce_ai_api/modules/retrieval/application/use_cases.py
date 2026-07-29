@@ -8,6 +8,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -19,6 +20,7 @@ from commerce_ai_api.modules.catalog.application.dtos import (
     SearchFilterOptionDTO,
     SupplierProductFilterDTO,
 )
+from commerce_ai_api.modules.catalog_ingestion.application.contracts import CatalogSourceDisplayReader
 from commerce_ai_api.modules.retrieval.application.errors import InvalidSearchCursorError, InvalidSearchQueryError
 
 
@@ -28,6 +30,8 @@ _CURSOR_KEYS = frozenset({"v", "queryHash", "configId", "asOf", "rank", "product
 _BASE64URL_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 _CURRENCY_PATTERN = re.compile(r"^[A-Z]{3}$")
 _WHITESPACE_PATTERN = re.compile(r"\s+")
+_DEFAULT_LIFECYCLE_STATUSES = ("active", "unknown")
+_VALID_LIFECYCLE_STATUSES = frozenset({"active", "inactive", "unknown"})
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,7 @@ class SearchProductsRequest:
     currency: str | None = None
     min_price: str | Decimal | None = None
     max_price: str | Decimal | None = None
+    lifecycle_statuses: tuple[str, ...] = _DEFAULT_LIFECYCLE_STATUSES
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,8 @@ class SearchResultItemDTO:
     position: int
     title: str
     supplier_sku: str
+    catalog_source_id: str
+    lifecycle_status: str
     brand: str | None
     category: str | None
     price: Decimal
@@ -77,6 +84,7 @@ class SearchResultItemDTO:
     matched_fields: tuple[str, ...]
     import_id: str
     source_row_number: int
+    catalog_source_display_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,10 +112,12 @@ class SearchProducts:
     def __init__(
         self,
         catalog_reader: CatalogLexicalDocumentReader,
+        source_display_reader: CatalogSourceDisplayReader | None = None,
         *,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._catalog_reader = catalog_reader
+        self._source_display_reader = source_display_reader or _NoSourceDisplayReader()
         self._clock = clock or (lambda: datetime.now(UTC))
 
     def execute(self, request: SearchProductsRequest) -> SearchProductsResult:
@@ -141,6 +151,11 @@ class SearchProducts:
             )
         )
         items = tuple(_to_result_item(match, position=position) for position, match in enumerate(page.items, start=start_position))
+        items = _enrich_search_items(
+            tenant_id=request.tenant_id,
+            items=items,
+            source_display_reader=self._source_display_reader,
+        )
         next_cursor = None
         if page.has_next_page and items:
             last_item = items[-1]
@@ -190,6 +205,7 @@ def _canonicalize_filters(request: SearchProductsRequest) -> SupplierProductFilt
         currency=currency,
         min_price=min_price,
         max_price=max_price,
+        lifecycle_statuses=_canonicalize_lifecycle_statuses(request.lifecycle_statuses),
     )
 
 
@@ -219,6 +235,15 @@ def _canonicalize_price(value: str | Decimal | None) -> Decimal | None:
     return price
 
 
+def _canonicalize_lifecycle_statuses(values: tuple[str, ...]) -> tuple[str, ...]:
+    if not values:
+        values = _DEFAULT_LIFECYCLE_STATUSES
+    statuses = tuple(sorted(set(value.strip().casefold() for value in values)))
+    if any(status not in _VALID_LIFECYCLE_STATUSES for status in statuses):
+        raise InvalidSearchQueryError("Lifecycle status filters are invalid.")
+    return statuses
+
+
 def _filter_spec(filters: SupplierProductFilterDTO) -> dict[str, Any]:
     return {
         "brand": list(filters.brand_keys),
@@ -226,6 +251,7 @@ def _filter_spec(filters: SupplierProductFilterDTO) -> dict[str, Any]:
         "currency": filters.currency,
         "minPrice": _canonical_price_text(filters.min_price),
         "maxPrice": _canonical_price_text(filters.max_price),
+        "lifecycleStatuses": list(filters.lifecycle_statuses),
     }
 
 
@@ -246,6 +272,9 @@ def _to_result_item(match: LexicalDocumentMatchDTO, *, position: int) -> SearchR
         position=position,
         title=match.title,
         supplier_sku=match.supplier_sku,
+        catalog_source_id=match.catalog_source_id,
+        catalog_source_display_name=match.catalog_source_display_name,
+        lifecycle_status=match.lifecycle_status,
         brand=match.brand,
         category=match.category,
         price=match.price,
@@ -255,6 +284,30 @@ def _to_result_item(match: LexicalDocumentMatchDTO, *, position: int) -> SearchR
         import_id=match.import_id,
         source_row_number=match.source_row_number,
     )
+
+
+def _enrich_search_items(
+    *,
+    tenant_id: str,
+    items: tuple[SearchResultItemDTO, ...],
+    source_display_reader: CatalogSourceDisplayReader,
+) -> tuple[SearchResultItemDTO, ...]:
+    source_ids = tuple(sorted({item.catalog_source_id for item in items}))
+    source_names = source_display_reader.get_display_names(tenant_id=tenant_id, source_ids=source_ids)
+    return tuple(
+        replace(
+            item,
+            catalog_source_display_name=(
+                source_names[item.catalog_source_id].display_name if item.catalog_source_id in source_names else None
+            ),
+        )
+        for item in items
+    )
+
+
+class _NoSourceDisplayReader:
+    def get_display_names(self, *, tenant_id: str, source_ids: tuple[str, ...]):
+        return {}
 
 
 def _encode_cursor(cursor: _DecodedCursor) -> str:
@@ -348,7 +401,14 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _is_valid_cursor_filter_spec(value: Any) -> bool:
-    if not isinstance(value, dict) or set(value) != {"brand", "category", "currency", "minPrice", "maxPrice"}:
+    if not isinstance(value, dict) or set(value) != {
+        "brand",
+        "category",
+        "currency",
+        "minPrice",
+        "maxPrice",
+        "lifecycleStatuses",
+    }:
         return False
     if not isinstance(value["brand"], list) or not all(isinstance(item, str) and item for item in value["brand"]):
         return False
@@ -359,5 +419,9 @@ def _is_valid_cursor_filter_spec(value: Any) -> bool:
     if value["minPrice"] is not None and not isinstance(value["minPrice"], str):
         return False
     if value["maxPrice"] is not None and not isinstance(value["maxPrice"], str):
+        return False
+    if not isinstance(value["lifecycleStatuses"], list) or not all(
+        isinstance(item, str) and item in _VALID_LIFECYCLE_STATUSES for item in value["lifecycleStatuses"]
+    ):
         return False
     return True

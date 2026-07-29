@@ -3,7 +3,7 @@ import test from "node:test";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { ImportStateView } from "../components/ImportWorkspace";
+import { ImportSourceControlsView, ImportStateView } from "../components/ImportWorkspace";
 import type { ImportDetail } from "../schemas/view-model";
 import {
   beginImportRefresh,
@@ -40,6 +40,9 @@ const completedImport: ImportDetail = {
       currency: "USD",
       gtin: "1234567890123",
       id: "supplier_product_1",
+      catalogSourceId: "catalog_source_main",
+      catalogSourceDisplayName: "Northstar Main Feed",
+      lifecycleStatus: "active",
       manufacturerPartNumber: "MPN-1",
       price: "89.99",
       provenance: { importId: "import_1", mappingVersion: "m3_supplier_v1", sourceRowNumber: 1 },
@@ -51,6 +54,11 @@ const completedImport: ImportDetail = {
     limit: 50,
     nextAfterRow: null,
   },
+  rowFailures: [{
+    evidenceReference: "row:3:availability_status",
+    reasonCode: "unsupported_availability_status",
+    sourceRowNumber: 3,
+  }],
   source: {
     byteSize: 120,
     contentType: "text/csv",
@@ -78,9 +86,51 @@ test("completed import renders counts, provenance, raw source values, and audit 
   assert.match(markup, /SKU-1/);
   assert.match(markup, /Trail Shoe/);
   assert.match(markup, /MPN-1/);
+  assert.match(markup, /Northstar Main Feed/);
+  assert.match(markup, /unsupported_availability_status/);
+  assert.match(markup, /row:3:availability_status/);
   assert.match(markup, /m3_supplier_v1/);
   assert.match(markup, /Import artifact stored and processing queued/);
   assert.match(markup, /Import processing completed/);
+});
+
+test("source controls disable file selection, source creation, and upload until sources are ready", () => {
+  const loading = renderToStaticMarkup(createElement(ImportSourceControlsView, {
+    canCreateImport: true,
+    creatingSource: false,
+    onSourceNameChange: () => undefined,
+    onSourceSelect: () => undefined,
+    selectedSourceId: "",
+    sourceName: "Northstar Feed",
+    sourceState: "loading",
+    sources: [],
+    uploading: false,
+  }));
+  const ready = renderToStaticMarkup(createElement(ImportSourceControlsView, {
+    canCreateImport: true,
+    creatingSource: false,
+    onSourceNameChange: () => undefined,
+    onSourceSelect: () => undefined,
+    selectedSourceId: "catalog_source_main",
+    sourceName: "Northstar Feed",
+    sourceState: "ready",
+    sources: [{
+      active: true,
+      createdAt: "2026-07-20T20:00:00Z",
+      displayName: "Northstar Main Feed",
+      id: "catalog_source_main",
+      tenantId: "tenant_northstar",
+    }],
+    uploading: false,
+  }));
+
+  assert.match(loading, /Catalog file/);
+  assert.match(loading, /disabled="" type="file"/);
+  assert.match(loading, />Upload</);
+  assert.match(loading, /disabled="" type="submit"/);
+  assert.match(loading, /disabled="" placeholder="New source name"/);
+  assert.match(ready, /Northstar Main Feed/);
+  assert.doesNotMatch(ready, /disabled="" type="file"/);
 });
 
 test("import feature refreshes only while a durable import is non-terminal", () => {

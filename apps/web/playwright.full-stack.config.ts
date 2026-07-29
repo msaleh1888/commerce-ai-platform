@@ -3,6 +3,8 @@ import { delimiter } from "node:path";
 import path from "node:path";
 
 
+const webRoot = __dirname;
+const repoRoot = path.resolve(webRoot, "..", "..");
 const baseURL = process.env.COMMERCE_AI_E2E_BASE_URL ?? "http://localhost:3000";
 const apiBaseURL = process.env.NEXT_PUBLIC_COMMERCE_AI_API_BASE_URL ?? "http://localhost:8000";
 const databaseURL = process.env.COMMERCE_AI_DATABASE_URL ?? "postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai";
@@ -13,6 +15,7 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   forbidOnly: Boolean(process.env.CI),
   fullyParallel: false,
+  globalSetup: path.join(webRoot, "tests", "playwright", "full-stack", "global-setup.ts"),
   outputDir: "tests/playwright/.artifacts/full-stack-results",
   reporter: [["list"], ["html", { open: "never", outputFolder: "tests/playwright/.artifacts/full-stack-report" }]],
   retries: process.env.CI ? 1 : 0,
@@ -27,7 +30,7 @@ export default defineConfig({
   webServer: [
     {
       command: `python -m uvicorn commerce_ai_api.main:app --host 0.0.0.0 --port ${apiPort}`,
-      cwd: path.resolve(process.cwd(), "..", ".."),
+      cwd: repoRoot,
       env: {
         COMMERCE_AI_DATABASE_URL: databaseURL,
         COMMERCE_AI_ENVIRONMENT: "local",
@@ -41,8 +44,8 @@ export default defineConfig({
         COMMERCE_AI_REDIS_URL: "redis://localhost:6379/0",
         COMMERCE_AI_WEB_ORIGIN: baseURL,
         PYTHONPATH: [
-          path.resolve(process.cwd(), "..", "..", "apps", "api", "src"),
-          path.resolve(process.cwd(), "..", "..", "apps", "worker", "src"),
+          path.join(repoRoot, "apps", "api", "src"),
+          path.join(repoRoot, "apps", "worker", "src"),
         ].join(delimiter),
       },
       reuseExistingServer: true,
@@ -51,6 +54,7 @@ export default defineConfig({
     },
     {
       command: `npm run dev -- --port ${webPort}`,
+      cwd: webRoot,
       env: {
         NEXT_PUBLIC_COMMERCE_AI_API_BASE_URL: apiBaseURL,
       },

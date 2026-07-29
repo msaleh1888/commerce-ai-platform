@@ -22,7 +22,7 @@ from commerce_ai_api.modules.catalog_ingestion.application.use_cases import (
 )
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.providers.memory_artifact_storage import InMemoryImportArtifactStorage
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence import models as import_models
-from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.repositories import CatalogImportRepository
+from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.repositories import CatalogImportRepository, CatalogSourceRepository
 from commerce_ai_api.modules.identity.domain.entities import User
 from commerce_ai_api.modules.identity.domain.passwords import hash_password
 from commerce_ai_api.modules.identity.infrastructure.persistence import models as identity_models
@@ -89,6 +89,7 @@ def _client() -> tuple[TestClient, Session]:
     def override_create_import_use_case():
         return CreateImport(
             CatalogImportRepository(session),
+            CatalogSourceRepository(session),
             storage,
             SqlAlchemyUnitOfWork(session),
         )
@@ -130,8 +131,13 @@ def _queued_import(client: TestClient, session: Session) -> import_models.Import
     _seed_identity(session)
     login = client.post("/auth/login", json={"email": "nora.manager@northstar.example", "password": _PASSWORD})
     assert login.status_code == 200
+    source = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    ).json()
     upload = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "northstar-products.csv",
@@ -193,8 +199,22 @@ def test_create_import_dispatches_its_durable_outbox_after_commit() -> None:
     publisher = RecordingPublisher()
     imports = CatalogImportRepository(session)
     dispatcher = DispatchPendingImportOutbox(imports, publisher, SqlAlchemyUnitOfWork(session))
+    session.add(
+        import_models.CatalogSourceModel(
+            id="catalog_source_main",
+            tenant_id="tenant_northstar",
+            normalized_display_name="northstar main supplier",
+            display_name="Northstar Main Supplier",
+            active=True,
+            created_by_actor_id="user_nora",
+            create_operation_id="operation_source_main",
+            created_at=_NOW,
+        )
+    )
+    session.commit()
     create_import = CreateImport(
         imports,
+        CatalogSourceRepository(session),
         InMemoryImportArtifactStorage(),
         SqlAlchemyUnitOfWork(session),
         dispatcher,
@@ -204,6 +224,7 @@ def test_create_import_dispatches_its_durable_outbox_after_commit() -> None:
         CreateImportCommand(
             tenant_id="tenant_northstar",
             actor_id="user_nora",
+            catalog_source_id="catalog_source_main",
             filename="northstar-products.csv",
             content_type="text/csv",
             content=b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
@@ -251,10 +272,24 @@ def test_retry_recovers_a_stored_artifact_after_metadata_transition_failure() ->
     imports = FailOnceMarkQueuedRepository(session)
     storage = InMemoryImportArtifactStorage()
     dispatcher = DispatchPendingImportOutbox(imports, publisher, SqlAlchemyUnitOfWork(session))
-    create_import = CreateImport(imports, storage, SqlAlchemyUnitOfWork(session), dispatcher)
+    create_import = CreateImport(imports, CatalogSourceRepository(session), storage, SqlAlchemyUnitOfWork(session), dispatcher)
+    session.add(
+        import_models.CatalogSourceModel(
+            id="catalog_source_main",
+            tenant_id="tenant_northstar",
+            normalized_display_name="northstar main supplier",
+            display_name="Northstar Main Supplier",
+            active=True,
+            created_by_actor_id="user_nora",
+            create_operation_id="operation_source_main",
+            created_at=_NOW,
+        )
+    )
+    session.commit()
     command = CreateImportCommand(
         tenant_id="tenant_northstar",
         actor_id="user_nora",
+        catalog_source_id="catalog_source_main",
         filename="northstar-products.csv",
         content_type="text/csv",
         content=b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
