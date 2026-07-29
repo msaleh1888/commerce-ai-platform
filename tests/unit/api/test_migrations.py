@@ -27,13 +27,11 @@ def test_runtime_service_urls_are_environment_driven(monkeypatch) -> None:
 def test_alembic_has_single_current_head() -> None:
     script_directory = ScriptDirectory.from_config(get_alembic_config())
 
-    assert script_directory.get_heads() == ["20260726_0009"]
+    assert script_directory.get_heads() == ["20260726_0015"]
 
 
 def test_migrations_validate_without_database_connection() -> None:
     validate_migrations()
-
-
 def test_supplier_product_browser_index_is_in_migration_sql() -> None:
     output = StringIO()
     config = get_alembic_config()
@@ -44,3 +42,21 @@ def test_supplier_product_browser_index_is_in_migration_sql() -> None:
     migration_sql = output.getvalue()
     assert "ix_supplier_products_tenant_updated_id" in migration_sql
     assert "ON supplier_products (tenant_id, updated_at DESC, id DESC)" in migration_sql
+
+def test_supplier_product_lexical_fts_index_is_in_migration_sql() -> None:
+    output = StringIO()
+    config = get_alembic_config()
+    config.output_buffer = output
+
+    upgrade(config, "head", sql=True)
+
+    migration_sql = output.getvalue()
+    assert "ix_supplier_products_lexical_fts_v1" in migration_sql
+    assert "USING gin" in migration_sql
+    assert "to_tsvector('simple'" in migration_sql
+    assert "setweight(to_tsvector('simple', coalesce(title, '')), 'A')" in migration_sql
+    assert "setweight(to_tsvector('simple', coalesce(supplier_sku, '')), 'A')" in migration_sql
+    assert "setweight(to_tsvector('simple', coalesce(gtin, '')), 'A')" in migration_sql
+    assert "setweight(to_tsvector('simple', coalesce(manufacturer_part_number, '')), 'A')" in migration_sql
+    assert "setweight(to_tsvector('simple', coalesce(brand, '')), 'B')" in migration_sql
+    assert "setweight(to_tsvector('simple', coalesce(category, '')), 'C')" in migration_sql

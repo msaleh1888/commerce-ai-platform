@@ -1,10 +1,5 @@
-import { PrototypeEmptyState } from "@/components/layout";
+import { SearchWorkspace } from "@/features/search";
 
 export default function SearchPage() {
-  return (
-    <PrototypeEmptyState
-      description="Retrieval queries, ranking evidence, and search evaluation details are intentionally deferred to their owning feature work."
-      title="Search"
-    />
-  );
+  return <SearchWorkspace />;
 }

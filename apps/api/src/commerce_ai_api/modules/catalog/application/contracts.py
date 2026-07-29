@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol
 
-from datetime import datetime
-
 from commerce_ai_api.modules.catalog.application.dtos import (
+    LexicalDocumentPageDTO,
+    LexicalDocumentQuery,
     ProductBrowserPageDTO,
     ProductDetailDTO,
     SupplierProductPageDTO,
@@ -42,4 +43,9 @@ class CatalogProductReader(Protocol):
         ...
 
     def get_by_id(self, *, tenant_id: str, product_id: str) -> ProductDetailDTO | None:
+        ...
+
+
+class CatalogLexicalDocumentReader(Protocol):
+    def search(self, query: LexicalDocumentQuery) -> LexicalDocumentPageDTO:
         ...

@@ -85,3 +85,34 @@ class ProductDetailDTO:
     provenance: dict[str, str | int]
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class LexicalDocumentQuery:
+    tenant_id: str
+    normalized_query: str
+    as_of: datetime
+    cursor_rank: float | None
+    cursor_product_id: str | None
+    limit: int
+
+
+@dataclass(frozen=True)
+class LexicalDocumentMatchDTO:
+    product_id: str
+    title: str
+    supplier_sku: str
+    brand: str | None
+    category: str | None
+    price: Decimal
+    currency: str
+    import_id: str
+    source_row_number: int
+    score: float
+    matched_fields: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LexicalDocumentPageDTO:
+    items: tuple[LexicalDocumentMatchDTO, ...]
+    has_next_page: bool

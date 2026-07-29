@@ -10,6 +10,22 @@ jobs:
   backend:
     name: Backend and worker
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: commerce_ai_test
+          POSTGRES_USER: commerce_ai
+          POSTGRES_PASSWORD: commerce_ai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U commerce_ai -d commerce_ai_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      COMMERCE_AI_TEST_DATABASE_URL: postgresql+psycopg://commerce_ai:commerce_ai@localhost:5432/commerce_ai_test
 
     steps:
       - name: Check out repository
