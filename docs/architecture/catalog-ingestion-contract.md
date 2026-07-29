@@ -2,7 +2,10 @@
 
 ## Ownership
 
-`catalog_ingestion` owns catalog sources, import reservations, uploaded artifact metadata, imports, rows, content hashes, processing status, row-level failures, and durable import-dispatch outbox records. Object storage owns immutable original upload bytes only under [ADR 0009](adr/0009-s3-compatible-import-artifact-storage.md). `catalog` owns the resulting supplier/canonical product state. `normalization` owns transformation rules and outcomes; it does not own catalog persistence.
+`catalog_ingestion` owns tenant-scoped catalog sources, import reservations,
+uploaded artifact metadata, imports, rows, content hashes, processing status,
+row-level failures, and durable import-dispatch outbox records. Object storage
+owns immutable original upload bytes only under [ADR 0009](adr/0009-s3-compatible-import-artifact-storage.md). `catalog` owns the resulting supplier/canonical product state and immutable supplier-product observations. `normalization` owns transformation rules and outcomes; it does not own catalog persistence.
 
 ## State Machine
 
@@ -24,6 +27,12 @@ Only named application use cases may transition status. Invalid transitions fail
 - Row failures preserve a safe reason code and source reference.
 - An import is complete only after its defined downstream indexing requirement is satisfied or explicitly marked partial/failed.
 - Reprocessing and worker retry cannot create duplicate effective supplier products or duplicate audit events.
+- An import references one active, tenant-owned catalog source. The selected
+  source is explicit browser/API input; it is never inferred from filename or
+  supplier row values. Source creation is a named ingestion use case, not an
+  implicit side effect of upload.
+- Current supplier-product identity, observations, and lifecycle state follow
+  [ADR 0015](adr/0015-supplier-product-lifecycle-and-source-identity.md).
 
 ## Initial Intake Contract
 
@@ -31,7 +40,19 @@ M3 accepts `text/csv` and `application/json` only. A CSV is UTF-8 or UTF-8-with-
 
 The intake limits are 50 MiB per file, 50,000 rows, 256 columns, and 64 KiB per field. Unsupported media types, encodings, delimiters, structures, malformed rows, and limit violations produce typed safe import failures. They never trigger heuristic parsing.
 
-The initial supplier-row mapping is versioned as `m3_supplier_v1`. It accepts these source headers: `supplier_sku` or `sku`; `title`, `name`, or `product_name`; `brand`; `category`; `price`; `currency`; `gtin`, `ean`, or `upc`; and `manufacturer_part_number` or `mpn`. `supplier_sku`, `title`, `price`, and `currency` are required after mapping. Unknown headers remain raw-source evidence only and do not create normalized product fields.
+The initial supplier-row mapping is versioned as `m3_supplier_v1`. It accepts
+these source headers: `supplier_sku` or `sku`; `title`, `name`, or
+`product_name`; `brand`; `category`; `price`; `currency`; `gtin`, `ean`, or
+`upc`; and `manufacturer_part_number` or `mpn`. `supplier_sku`, `title`,
+`price`, and `currency` are required after mapping. Unknown headers remain
+raw-source evidence only and do not create normalized product fields.
+
+The M4 mapping is versioned as `m4_supplier_v1` under ADR 0015. The source ID
+is a required typed import command field, not a file header. The optional
+`availability_status` header accepts `active` or `inactive` case-insensitively
+after whitespace normalization. A missing or blank value produces `unknown`;
+any other nonblank value is a typed row failure. M3 imports retain their
+recorded mapping version and historical evidence.
 
 ## Execution
 
