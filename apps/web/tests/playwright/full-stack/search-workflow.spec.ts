@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 const password = process.env.COMMERCE_AI_E2E_PASSWORD ?? "local-only-test-password";
 
+function visibleText(page: import("@playwright/test").Page, text: string) {
+  return page.getByText(text, { exact: true }).filter({ visible: true });
+}
+
+function visibleTextPattern(page: import("@playwright/test").Page, pattern: RegExp) {
+  return page.getByText(pattern).filter({ visible: true });
+}
+
 test("customer searches imported supplier products with lexical evidence and tenant isolation", async ({ page }, testInfo) => {
   const suffix = `${testInfo.project.name}-${Date.now()}`.toUpperCase();
   const validFixture = [
@@ -37,41 +45,59 @@ test("customer searches imported supplier products with lexical evidence and ten
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("heading", { name: `Results for Northstar Trail Shoe ${suffix}` })).toBeVisible();
   await expect(page.getByText("lexical_postgres_fts_v1")).toBeVisible();
-  await expect(page.getByText(`NS-SHOE-${suffix}`, { exact: true })).toBeVisible();
-  await expect(page.getByText(/Matched fields:/).first()).toBeVisible();
-  await expect(page.getByText(/Source: import_/).first()).toBeVisible();
+  await expect(visibleText(page, `NS-SHOE-${suffix}`).first()).toBeVisible();
+  await expect(visibleTextPattern(page, /Matched fields:/).first()).toBeVisible();
+  await expect(visibleTextPattern(page, /Source: import_/).first()).toBeVisible();
 
   await page.getByLabel("Product query").fill(`Trail ${suffix}`);
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("heading", { name: `Results for Trail ${suffix}` })).toBeVisible();
-  await expect(page.getByText(`NS-SHOE-${suffix}`, { exact: true })).toBeVisible();
-  await page.getByLabel("Brand").fill("Northstar");
-  await page.getByRole("button", { name: "Add" }).first().click();
-  await page.getByLabel("Category").fill("Footwear");
-  await page.getByRole("button", { name: "Add" }).nth(1).click();
+  await expect(visibleText(page, `NS-SHOE-${suffix}`).first()).toBeVisible();
+  await page.getByLabel("Brand").fill("Nor");
+  await expect(page.getByRole("option", { name: "Northstar" })).toBeVisible();
+  await page.getByRole("option", { name: "Northstar" }).click();
+  await expect(page.getByRole("button", { name: "northstar" })).toBeVisible();
+  await page.getByLabel("Category").fill("Foot");
+  await expect(page.getByRole("option", { name: "Footwear" })).toBeVisible();
+  await page.getByRole("option", { name: "Footwear" }).click();
   await page.getByLabel("Currency").fill("USD");
   await page.getByLabel("Minimum price").fill("80.00");
   await page.getByLabel("Maximum price").fill("100.00");
   await page.getByRole("button", { name: "Apply filters" }).click();
-  await expect(page.getByText(`NS-SHOE-${suffix}`, { exact: true })).toBeVisible();
-  await expect(page.getByText(`NS-PACK-${suffix}`, { exact: true })).not.toBeVisible();
-  await expect(page.getByText(`ALP-SHOE-${suffix}`, { exact: true })).not.toBeVisible();
+  await expect(visibleText(page, `NS-SHOE-${suffix}`).first()).toBeVisible();
+  await expect(visibleText(page, `NS-PACK-${suffix}`)).toHaveCount(0);
+  await expect(visibleText(page, `ALP-SHOE-${suffix}`)).toHaveCount(0);
   await expect(page.getByText("Brand: northstar")).toBeVisible();
   await expect(page).toHaveURL(/brand=northstar/);
 
   const filteredUrl = page.url();
+  let failedOnce = false;
+  await page.route("**/search/products**", async (route) => {
+    const url = new URL(route.request().url());
+    if (!failedOnce && url.searchParams.get("q") === `Trail ${suffix}` && url.searchParams.get("brand") === "northstar" && !url.searchParams.has("category") && !url.searchParams.has("minPrice")) {
+      failedOnce = true;
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
   await page.getByLabel("Minimum price").clear();
   await page.getByLabel("Maximum price").clear();
   await page.getByRole("button", { name: "footwear" }).click();
   await page.getByRole("button", { name: "Apply filters" }).click();
-  await expect(page.getByText(`NS-PACK-${suffix}`, { exact: true })).toBeVisible();
+  await expect(page.getByText("Search results could not be loaded.")).toBeVisible();
+  await expect(visibleText(page, `NS-SHOE-${suffix}`).first()).toBeVisible();
+  await expect(visibleText(page, `NS-PACK-${suffix}`)).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(visibleText(page, `NS-PACK-${suffix}`).first()).toBeVisible();
+  await page.unroute("**/search/products**");
   await page.goBack();
   await expect(page).toHaveURL(filteredUrl);
-  await expect(page.getByText(`NS-PACK-${suffix}`, { exact: true })).not.toBeVisible();
+  await expect(visibleText(page, `NS-PACK-${suffix}`)).toHaveCount(0);
   await page.goForward();
-  await expect(page.getByText(`NS-PACK-${suffix}`, { exact: true })).toBeVisible();
+  await expect(visibleText(page, `NS-PACK-${suffix}`).first()).toBeVisible();
   await page.getByRole("button", { name: "Clear all" }).click();
-  await expect(page.getByText(`ALP-SHOE-${suffix}`, { exact: true })).toBeVisible();
+  await expect(visibleText(page, `ALP-SHOE-${suffix}`).first()).toBeVisible();
   await testInfo.attach(`search-ready-${testInfo.project.name}`, {
     body: await page.screenshot({ fullPage: true }),
     contentType: "image/png",
@@ -89,7 +115,7 @@ test("customer searches imported supplier products with lexical evidence and ten
   await page.getByLabel("Product query").fill(`Trail ${suffix}`);
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("heading", { name: `No results for Trail ${suffix}` })).toBeVisible();
-  await expect(page.getByText(`NS-SHOE-${suffix}`, { exact: true })).not.toBeVisible();
+  await expect(visibleText(page, `NS-SHOE-${suffix}`)).toHaveCount(0);
   await expect(page.locator("body")).not.toHaveCSS("overflow-x", "scroll");
   await testInfo.attach(`search-isolated-${testInfo.project.name}`, {
     body: await page.screenshot({ fullPage: true }),

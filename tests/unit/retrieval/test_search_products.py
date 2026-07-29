@@ -210,6 +210,10 @@ def test_filters_are_canonicalized_once_before_catalog_reader_call() -> None:
         ({"currency": "USD", "max_price": "1.234"}, "three decimal price"),
         ({"min_price": "1.00"}, "price without currency"),
         ({"currency": "USD", "min_price": "100.00", "max_price": "99.99"}, "max below min"),
+        ({"currency": "USD", "min_price": "NaN"}, "nan price"),
+        ({"currency": "USD", "min_price": "sNaN"}, "snan price"),
+        ({"currency": "USD", "min_price": "Infinity"}, "infinite price"),
+        ({"currency": "USD", "min_price": "-Infinity"}, "negative infinite price"),
     ],
 )
 def test_invalid_filters_are_rejected_before_catalog_reader_call(overrides, message) -> None:
@@ -302,7 +306,19 @@ def test_filter_option_suggestions_are_validated_and_tenant_scoped() -> None:
         )
     )
 
-    assert reader.requests == [{"tenant_id": "tenant_northstar", "field": "brand", "q": "Nor", "limit": 20}]
+    use_case.execute(
+        SuggestSearchFilterOptionsRequest(
+            tenant_id="tenant_northstar",
+            field="currency",
+            q=" usd ",
+            limit=20,
+        )
+    )
+
+    assert reader.requests == [
+        {"tenant_id": "tenant_northstar", "field": "brand", "q": "nor", "limit": 20},
+        {"tenant_id": "tenant_northstar", "field": "currency", "q": "USD", "limit": 20},
+    ]
 
 
 @pytest.mark.parametrize(

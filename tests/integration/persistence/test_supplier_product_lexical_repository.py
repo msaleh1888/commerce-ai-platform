@@ -321,3 +321,78 @@ def test_lexical_reader_applies_filters_in_sql_with_tenant_currency_and_price_bo
             )
         )
         assert [item.product_id for item in no_cross_currency.items] == ["supplier_product_wrong_currency"]
+
+
+def test_filter_option_suggestions_are_grouped_canonical_and_tenant_scoped() -> None:
+    with _postgres_session() as session:
+        _seed_tenant(session, "tenant_northstar")
+        _seed_tenant(session, "tenant_acme")
+        session.commit()
+        session.add_all(
+            [
+                _product(
+                    "supplier_product_brand_a",
+                    tenant_id="tenant_northstar",
+                    row=1,
+                    title="Trail Shoe",
+                    sku="NS-TRAIL-1",
+                    brand=" Northstar   Retail ",
+                    category="Footwear",
+                    currency="USD",
+                ),
+                _product(
+                    "supplier_product_brand_b",
+                    tenant_id="tenant_northstar",
+                    row=2,
+                    title="Trail Pack",
+                    sku="NS-TRAIL-2",
+                    brand="northstar retail",
+                    category="Packs",
+                    currency="usd",
+                ),
+                _product(
+                    "supplier_product_blank",
+                    tenant_id="tenant_northstar",
+                    row=3,
+                    title="Trail Sock",
+                    sku="NS-TRAIL-3",
+                    brand="   ",
+                    category="   ",
+                    currency="   ",
+                ),
+                _product(
+                    "supplier_product_foreign",
+                    tenant_id="tenant_acme",
+                    row=1,
+                    title="Trail Shoe",
+                    sku="ACME-TRAIL-1",
+                    brand="Northstar Retail",
+                    category="Footwear",
+                    currency="USD",
+                ),
+            ]
+        )
+        session.commit()
+
+        repository = SupplierProductRepository(session)
+
+        assert repository.suggest_options(tenant_id="tenant_northstar", field="currency", q="USD", limit=20) == (
+            repository.suggest_options(tenant_id="tenant_northstar", field="currency", q="usd", limit=20)[0],
+        )
+        assert repository.suggest_options(tenant_id="tenant_northstar", field="currency", q="Us", limit=20) == (
+            repository.suggest_options(tenant_id="tenant_northstar", field="currency", q="USD", limit=20)[0],
+        )
+        brand_options = repository.suggest_options(tenant_id="tenant_northstar", field="brand", q=" northstar ", limit=20)
+        category_options = repository.suggest_options(tenant_id="tenant_northstar", field="category", q=None, limit=20)
+        foreign_options = repository.suggest_options(tenant_id="tenant_acme", field="brand", q="northstar", limit=20)
+
+        assert [(option.display_value, option.normalized_key) for option in brand_options] == [
+            ("Northstar Retail", "northstar retail")
+        ]
+        assert [(option.display_value, option.normalized_key) for option in category_options] == [
+            ("Footwear", "footwear"),
+            ("Packs", "packs"),
+        ]
+        assert [(option.display_value, option.normalized_key) for option in foreign_options] == [
+            ("Northstar Retail", "northstar retail")
+        ]

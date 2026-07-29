@@ -212,6 +212,8 @@ def _canonicalize_price(value: str | Decimal | None) -> Decimal | None:
         price = value if isinstance(value, Decimal) else Decimal(value.strip())
     except (AttributeError, InvalidOperation) as exc:
         raise InvalidSearchQueryError("Price filters must be decimals.") from exc
+    if not price.is_finite():
+        raise InvalidSearchQueryError("Price filters must be finite decimals.")
     if price < 0 or price.as_tuple().exponent < -2:
         raise InvalidSearchQueryError("Price filters must be non-negative decimals with scale at most two.")
     return price
@@ -324,6 +326,8 @@ class SuggestSearchFilterOptions:
         if request.limit < 1 or request.limit > 20:
             raise InvalidSearchQueryError("Search filter option limit must be 1 through 20.")
         q = _WHITESPACE_PATTERN.sub(" ", request.q.strip()) if request.q is not None else None
+        if q:
+            q = q.upper() if request.field == "currency" else q.lower()
         if q is not None and len(q) > 64:
             raise InvalidSearchQueryError("Search filter option prefix must be at most 64 characters.")
         return self._option_reader.suggest_options(

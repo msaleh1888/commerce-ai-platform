@@ -218,6 +218,22 @@ def test_search_rejects_invalid_filters_as_typed_422() -> None:
     assert reader.queries == []
 
 
+@pytest.mark.parametrize("price", ["NaN", "sNaN", "Infinity", "-Infinity"])
+def test_search_rejects_non_finite_price_filters_as_typed_422(price: str) -> None:
+    client, session, reader = _client()
+    _seed_identity(session)
+    _login(client)
+
+    response = client.get(f"/search/products?q=trail&currency=USD&minPrice={price}")
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "invalid_search_query",
+        "message": "Search query or filters are invalid.",
+    }
+    assert reader.queries == []
+
+
 def test_search_rejects_blank_query_invalid_cursor_unauthenticated_and_denied(monkeypatch: pytest.MonkeyPatch) -> None:
     client, session, _reader = _client()
     _seed_identity(session)
@@ -252,7 +268,7 @@ def test_filter_options_return_tenant_scoped_safe_payload_and_route_model() -> N
         "field": "brand",
         "items": [{"field": "brand", "displayValue": "Northstar", "normalizedKey": "northstar"}],
     }
-    assert reader.queries[-1] == {"tenant_id": "tenant_northstar", "field": "brand", "q": "Nor", "limit": 20}
+    assert reader.queries[-1] == {"tenant_id": "tenant_northstar", "field": "brand", "q": "nor", "limit": 20}
     assert set(response.json()["items"][0]) == {"field", "displayValue", "normalizedKey"}
     route = next(route for route in search_router.routes if getattr(route, "path", None) == "/search/filter-options")
     assert getattr(route, "response_model", None) is SearchFilterOptionsResponse

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from typing import NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -19,6 +21,32 @@ from commerce_ai_api.modules.catalog.application.dtos import (
     UpsertSupplierProductCommand,
 )
 from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel
+
+
+class _FilterOptionSqlSpec(NamedTuple):
+    column: str
+    normalized_expression: str
+    display_expression: str
+
+
+_FILTER_OPTION_SQL_SPECS = {
+    "brand": _FilterOptionSqlSpec(
+        column="brand",
+        normalized_expression="lower(regexp_replace(btrim(brand), '\\s+', ' ', 'g'))",
+        display_expression="regexp_replace(btrim(brand), '\\s+', ' ', 'g')",
+    ),
+    "category": _FilterOptionSqlSpec(
+        column="category",
+        normalized_expression="lower(regexp_replace(btrim(category), '\\s+', ' ', 'g'))",
+        display_expression="regexp_replace(btrim(category), '\\s+', ' ', 'g')",
+    ),
+    "currency": _FilterOptionSqlSpec(
+        column="currency",
+        normalized_expression="upper(btrim(currency))",
+        display_expression="upper(btrim(currency))",
+    ),
+}
+_WHITESPACE_PATTERN = re.compile(r"\s+")
 
 
 class SupplierProductRepository:
@@ -154,26 +182,33 @@ class SupplierProductRepository:
         )
 
     def suggest_options(self, *, tenant_id: str, field: str, q: str | None, limit: int) -> tuple[SearchFilterOptionDTO, ...]:
-        if field not in {"brand", "category", "currency"}:
+        spec = _FILTER_OPTION_SQL_SPECS.get(field)
+        if spec is None:
             raise ValueError("Unsupported supplier product filter field.")
-        normalized_expression = "currency" if field == "currency" else f"lower(regexp_replace(btrim({field}), '\\s+', ' ', 'g'))"
-        display_expression = field if field == "currency" else f"btrim({field})"
         prefix_predicate = ""
         parameters = {"tenant_id": tenant_id, "limit": limit}
         if q is not None and q != "":
-            prefix_predicate = f"AND {normalized_expression} LIKE :prefix"
-            parameters["prefix"] = f"{q.lower()}%"
+            prefix_predicate = "AND normalized_key LIKE :prefix"
+            prefix = _WHITESPACE_PATTERN.sub(" ", q.strip())
+            prefix = prefix.upper() if field == "currency" else prefix.lower()
+            parameters["prefix"] = f"{prefix}%"
         result = self._session.execute(
             text(
                 f"""
-                SELECT {display_expression} AS display_value, {normalized_expression} AS normalized_key
-                FROM supplier_products
-                WHERE tenant_id = :tenant_id
-                  AND {field} IS NOT NULL
-                  AND btrim({field}) <> ''
+                WITH options AS (
+                    SELECT {spec.display_expression} AS display_value,
+                           {spec.normalized_expression} AS normalized_key
+                    FROM supplier_products
+                    WHERE tenant_id = :tenant_id
+                      AND {spec.column} IS NOT NULL
+                      AND btrim({spec.column}) <> ''
+                )
+                SELECT min(display_value) AS display_value, normalized_key
+                FROM options
+                WHERE normalized_key <> ''
                   {prefix_predicate}
-                GROUP BY normalized_key, display_value
-                ORDER BY display_value ASC, normalized_key ASC
+                GROUP BY normalized_key
+                ORDER BY normalized_key ASC
                 LIMIT :limit
                 """
             ),
