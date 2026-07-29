@@ -47,6 +47,8 @@ export function ProductEvidencePanel({ detail }: { readonly detail: ProductDetai
       <section className="space-y-4">
         <div className="space-y-2">
           <h2 className="text-base font-semibold text-text-primary">Import provenance</h2>
+          <p className="text-sm font-medium text-text-secondary">{detail.catalogSourceDisplayName ?? "Unknown source"}</p>
+          <p className="break-all font-mono text-xs text-text-muted">{detail.catalogSourceId}</p>
           <p className="text-sm text-text-muted">{`${detail.source.importId} row ${detail.source.rowNumber}`}</p>
           <SortedKeyValues values={detail.provenance} />
         </div>

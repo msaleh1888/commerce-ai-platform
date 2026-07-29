@@ -12,6 +12,7 @@ class SupplierProductFilterDTO:
     currency: str | None = None
     min_price: Decimal | None = None
     max_price: Decimal | None = None
+    lifecycle_statuses: tuple[str, ...] = ("active", "unknown")
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,29 @@ class UpsertSupplierProductCommand:
     manufacturer_part_number: str | None
     raw_source: dict[str, str]
     provenance: dict[str, str | int]
+    operation_id: str
+    correlation_id: str
+    catalog_source_id: str = "browser_upload"
+    lifecycle_status: str = "unknown"
+
+
+@dataclass(frozen=True)
+class SupplierProductLifecycleTransitionDTO:
+    tenant_id: str
+    supplier_product_id: str
+    catalog_source_id: str
+    import_id: str
+    source_row_number: int
+    prior_status: str | None
+    new_status: str
+    operation_id: str
+    correlation_id: str
+
+
+@dataclass(frozen=True)
+class UpsertSupplierProductResultDTO:
+    supplier_product_id: str
+    lifecycle_transition: SupplierProductLifecycleTransitionDTO | None
 
 
 @dataclass(frozen=True)
@@ -38,6 +62,8 @@ class SupplierProductViewDTO:
     import_id: str
     source_row_number: int
     supplier_sku: str
+    catalog_source_id: str
+    lifecycle_status: str
     title: str
     brand: str | None
     category: str | None
@@ -47,6 +73,7 @@ class SupplierProductViewDTO:
     manufacturer_part_number: str | None
     raw_source: dict[str, str]
     provenance: dict[str, str | int]
+    catalog_source_display_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +88,8 @@ class ProductBrowserItemDTO:
     id: str
     title: str
     supplier_sku: str
+    catalog_source_id: str
+    lifecycle_status: str
     brand: str | None
     category: str | None
     price: Decimal
@@ -68,6 +97,7 @@ class ProductBrowserItemDTO:
     import_id: str
     source_row_number: int
     updated_at: datetime
+    catalog_source_display_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +112,8 @@ class ProductDetailDTO:
     id: str
     title: str
     supplier_sku: str
+    catalog_source_id: str
+    lifecycle_status: str
     brand: str | None
     category: str | None
     price: Decimal
@@ -94,6 +126,7 @@ class ProductDetailDTO:
     provenance: dict[str, str | int]
     created_at: datetime
     updated_at: datetime
+    catalog_source_display_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +152,8 @@ class LexicalDocumentMatchDTO:
     product_id: str
     title: str
     supplier_sku: str
+    catalog_source_id: str
+    lifecycle_status: str
     brand: str | None
     category: str | None
     price: Decimal
@@ -127,6 +162,7 @@ class LexicalDocumentMatchDTO:
     source_row_number: int
     score: float
     matched_fields: tuple[str, ...]
+    catalog_source_display_name: str | None = None
 
 
 @dataclass(frozen=True)

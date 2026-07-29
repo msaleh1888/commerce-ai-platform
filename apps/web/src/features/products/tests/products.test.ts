@@ -31,6 +31,9 @@ const listPayload = {
     id: "supplier_product_1",
     title: "Trail Shoe",
     supplierSku: "SKU-1",
+    catalogSourceId: "catalog_source_main",
+    catalogSourceDisplayName: "Northstar Main Feed",
+    lifecycleStatus: "active" as const,
     brand: "Northstar",
     category: "Footwear",
     price: "89.99",
@@ -69,8 +72,8 @@ test("next-page refresh failure preserves prior product table and tenant reset c
   const ready = toProductBrowserReadyState(decodeProductListResponse(listPayload), "tenant_northstar", null);
   const transition: ProductBrowserTransition = {
     direction: "next",
-    priorRoute: { cursor: null, limit: 50 },
-    targetRoute: { cursor: "cursor_1", limit: 50 },
+    priorRoute: { cursor: null, lifecycleStatuses: ["active", "unknown"], limit: 50 },
+    targetRoute: { cursor: "cursor_1", lifecycleStatuses: ["active", "unknown"], limit: 50 },
   };
   const refreshing = beginProductBrowserRequest(ready, transition);
   const failed = failProductBrowserRequest(refreshing, "Next page failed.");
@@ -90,8 +93,8 @@ test("browser UI renders source columns, retry controls, and no canonical or con
   const failed = failProductBrowserRequest(
     beginProductBrowserRequest(ready, {
       direction: "next",
-      priorRoute: { cursor: null, limit: 50 },
-      targetRoute: { cursor: "cursor_1", limit: 50 },
+      priorRoute: { cursor: null, lifecycleStatuses: ["active", "unknown"], limit: 50 },
+      targetRoute: { cursor: "cursor_1", lifecycleStatuses: ["active", "unknown"], limit: 50 },
     }),
     "Page failed.",
   );
@@ -100,6 +103,7 @@ test("browser UI renders source columns, retry controls, and no canonical or con
   assert.match(markup, /Supplier products/);
   assert.match(markup, /Trail Shoe/);
   assert.match(markup, /SKU-1/);
+  assert.match(markup, /Northstar Main Feed/);
   assert.match(markup, /import_1/);
   assert.match(markup, /row 7/);
   assert.match(markup, /Page failed/);
@@ -111,11 +115,11 @@ test("product browser route helper parses, serializes, and compares cursor and l
   const invalidLimit = parseProductBrowserRoute(new URLSearchParams("cursor=cursor_2&limit=oops"));
   const defaultRoute = parseProductBrowserRoute(new URLSearchParams(""));
 
-  assert.deepEqual(requested, { cursor: "cursor_2", limit: 1 });
-  assert.deepEqual(invalidLimit, { cursor: "cursor_2", limit: 50 });
+  assert.deepEqual(requested, { cursor: "cursor_2", lifecycleStatuses: ["active", "unknown"], limit: 1 });
+  assert.deepEqual(invalidLimit, { cursor: "cursor_2", lifecycleStatuses: ["active", "unknown"], limit: 50 });
   assert.equal(productBrowserRouteHref(requested), "/products?cursor=cursor_2&limit=1");
   assert.equal(productBrowserRouteHref(defaultRoute), "/products");
-  assert.equal(sameProductBrowserRoute(requested, { cursor: "cursor_2", limit: 1 }), true);
+  assert.equal(sameProductBrowserRoute(requested, { cursor: "cursor_2", lifecycleStatuses: ["active", "unknown"], limit: 1 }), true);
   assert.equal(sameProductBrowserRoute(requested, defaultRoute), false);
 });
 
@@ -141,7 +145,7 @@ test("detail state covers ready, not found, denied, initial error, and refresh f
   assert.equal(failed.kind === "ready" && failed.refresh, "failed");
   assert.equal(
     failProductDetailRequest(
-      { kind: "initial_loading", tenantId: "tenant_northstar", productId: "missing", returnRoute: { cursor: null, limit: 50 } },
+      { kind: "initial_loading", tenantId: "tenant_northstar", productId: "missing", returnRoute: { cursor: null, lifecycleStatuses: ["active", "unknown"], limit: 50 } },
       "Not found.",
       "not_found",
     ).kind,
@@ -149,7 +153,7 @@ test("detail state covers ready, not found, denied, initial error, and refresh f
   );
   assert.equal(
     failProductDetailRequest(
-      { kind: "initial_loading", tenantId: "tenant_northstar", productId: "supplier_product_1", returnRoute: { cursor: null, limit: 50 } },
+      { kind: "initial_loading", tenantId: "tenant_northstar", productId: "supplier_product_1", returnRoute: { cursor: null, lifecycleStatuses: ["active", "unknown"], limit: 50 } },
       "Failed.",
     ).kind,
     "blocking_error",
@@ -164,6 +168,7 @@ test("detail UI renders normalized fields, import provenance, original source va
   assert.match(markup, /Trail Shoe/);
   assert.match(markup, /Normalized fields/);
   assert.match(markup, /Import provenance/);
+  assert.match(markup, /Northstar Main Feed/);
   assert.match(markup, /Original source values/);
   assert.match(markup, /m3_supplier_v1/);
   assert.match(markup, /supplier_sku/);
@@ -173,7 +178,7 @@ test("detail UI renders normalized fields, import provenance, original source va
 });
 
 test("detail initial failure renders retry and preserves the exact product browser return route", () => {
-  const returnRoute = { cursor: "cursor_2", limit: 1 };
+  const returnRoute = { cursor: "cursor_2", lifecycleStatuses: ["active", "unknown"] as const, limit: 1 };
   const loading = productDetailInitialState(["catalog.product:read"], "tenant_northstar", "supplier_product_1", undefined, returnRoute);
   const failed = failProductDetailRequest(loading, "Detail failed.");
   const markup = renderToStaticMarkup(
@@ -190,7 +195,7 @@ test("detail initial failure renders retry and preserves the exact product brows
 });
 
 test("detail not-found state returns to the exact originating browser route", () => {
-  const returnRoute = { cursor: "cursor_2", limit: 1 };
+  const returnRoute = { cursor: "cursor_2", lifecycleStatuses: ["active", "unknown"] as const, limit: 1 };
   const missing = failProductDetailRequest(
     { kind: "initial_loading", tenantId: "tenant_northstar", productId: "missing", returnRoute },
     "This supplier product is not available in the active tenant.",

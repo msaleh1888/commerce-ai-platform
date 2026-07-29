@@ -4,21 +4,120 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.models import (
     CatalogImportModel,
+    CatalogSourceModel,
     ImportArtifactModel,
     ImportDispatchOutboxModel,
     ImportLifecycleAuditEventModel,
+    ImportRowOutcomeModel,
 )
 from commerce_ai_api.modules.catalog_ingestion.application.dtos import (
+    CatalogSourceDTO,
+    CatalogSourceDisplayDTO,
     ImportAuditEventViewDTO,
+    ImportRowFailureDTO,
     ImportReservationDTO,
     PendingImportDispatchDTO,
     StoredImportDTO,
 )
 from commerce_ai_api.modules.catalog_ingestion.domain.status import ImportStatus
+
+
+class CatalogSourceRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create_or_get_by_operation(
+        self,
+        *,
+        source_id: str,
+        tenant_id: str,
+        display_name: str,
+        normalized_display_name: str,
+        actor_id: str,
+        operation_id: str,
+    ) -> CatalogSourceDTO:
+        existing_operation = self._session.scalar(
+            select(CatalogSourceModel).where(
+                CatalogSourceModel.tenant_id == tenant_id,
+                CatalogSourceModel.create_operation_id == operation_id,
+            )
+        )
+        if existing_operation is not None:
+            return _to_catalog_source_dto(existing_operation)
+
+        existing_name = self._session.scalar(
+            select(CatalogSourceModel).where(
+                CatalogSourceModel.tenant_id == tenant_id,
+                CatalogSourceModel.normalized_display_name == normalized_display_name,
+            )
+        )
+        if existing_name is not None:
+            return _to_catalog_source_dto(existing_name)
+
+        now = datetime.now(UTC)
+        source = CatalogSourceModel(
+            id=source_id,
+            tenant_id=tenant_id,
+            normalized_display_name=normalized_display_name,
+            display_name=display_name,
+            active=True,
+            created_by_actor_id=actor_id,
+            create_operation_id=operation_id,
+            created_at=now,
+        )
+        savepoint = self._session.begin_nested()
+        try:
+            self._session.add(source)
+            self._session.flush()
+            savepoint.commit()
+        except IntegrityError:
+            savepoint.rollback()
+            existing_operation = self._session.scalar(
+                select(CatalogSourceModel).where(
+                    CatalogSourceModel.tenant_id == tenant_id,
+                    CatalogSourceModel.create_operation_id == operation_id,
+                )
+            )
+            if existing_operation is not None:
+                return _to_catalog_source_dto(existing_operation)
+            raise
+        return _to_catalog_source_dto(source)
+
+    def list(self, *, tenant_id: str, active_only: bool) -> tuple[CatalogSourceDTO, ...]:
+        statement = select(CatalogSourceModel).where(CatalogSourceModel.tenant_id == tenant_id)
+        if active_only:
+            statement = statement.where(CatalogSourceModel.active.is_(True))
+        sources = self._session.scalars(statement.order_by(CatalogSourceModel.display_name, CatalogSourceModel.id)).all()
+        return tuple(_to_catalog_source_dto(source) for source in sources)
+
+    def get_active(self, *, tenant_id: str, source_id: str) -> CatalogSourceDTO | None:
+        source = self._session.scalar(
+            select(CatalogSourceModel).where(
+                CatalogSourceModel.tenant_id == tenant_id,
+                CatalogSourceModel.id == source_id,
+                CatalogSourceModel.active.is_(True),
+            )
+        )
+        return _to_catalog_source_dto(source) if source is not None else None
+
+    def get_display_names(self, *, tenant_id: str, source_ids: tuple[str, ...]) -> dict[str, CatalogSourceDisplayDTO]:
+        if not source_ids:
+            return {}
+        sources = self._session.scalars(
+            select(CatalogSourceModel).where(
+                CatalogSourceModel.tenant_id == tenant_id,
+                CatalogSourceModel.id.in_(set(source_ids)),
+            )
+        ).all()
+        return {
+            source.id: CatalogSourceDisplayDTO(id=source.id, display_name=source.display_name)
+            for source in sources
+        }
 
 
 class CatalogImportRepository:
@@ -42,6 +141,7 @@ class CatalogImportRepository:
         existing = self._session.scalar(
             select(CatalogImportModel).where(
                 CatalogImportModel.tenant_id == tenant_id,
+                CatalogImportModel.source_id == source_id,
                 CatalogImportModel.sha256 == sha256,
             )
         )
@@ -175,6 +275,27 @@ class CatalogImportRepository:
     def mark_completed_once(
         self, *, import_id: str, tenant_id: str, actor_id: str, accepted_count: int, processing_attempt_id: str
     ) -> bool:
+        return self.mark_terminal_once(
+            import_id=import_id,
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            status=ImportStatus.COMPLETED,
+            accepted_count=accepted_count,
+            rejected_count=0,
+            processing_attempt_id=processing_attempt_id,
+        )
+
+    def mark_terminal_once(
+        self,
+        *,
+        import_id: str,
+        tenant_id: str,
+        actor_id: str,
+        status: ImportStatus,
+        accepted_count: int,
+        rejected_count: int,
+        processing_attempt_id: str,
+    ) -> bool:
         now = datetime.now(UTC)
         transitioned = self._session.execute(
             update(CatalogImportModel)
@@ -185,9 +306,9 @@ class CatalogImportRepository:
                 CatalogImportModel.processing_attempt_id == processing_attempt_id,
             )
             .values(
-                status=ImportStatus.COMPLETED,
+                status=status,
                 accepted_count=accepted_count,
-                rejected_count=0,
+                rejected_count=rejected_count,
                 processing_attempt_id=None,
                 processing_lease_expires_at=None,
                 updated_at=now,
@@ -202,14 +323,45 @@ class CatalogImportRepository:
                 tenant_id=tenant_id,
                 import_id=import_id,
                 actor_id=actor_id,
-                event_type="import_completed",
+                event_type=f"import_{status.value}",
                 from_status="processing",
-                to_status="completed",
-                message="Import processing completed.",
+                to_status=status.value,
+                message="Import processing completed." if status == ImportStatus.COMPLETED else f"Import processing finished with {status.value} status.",
                 created_at=now,
             )
         )
         return True
+
+    def record_row_outcome_once(
+        self,
+        *,
+        import_id: str,
+        tenant_id: str,
+        source_row_number: int,
+        outcome: str,
+        reason_code: str | None,
+    ) -> None:
+        existing = self._session.scalar(
+            select(ImportRowOutcomeModel.id).where(
+                ImportRowOutcomeModel.tenant_id == tenant_id,
+                ImportRowOutcomeModel.import_id == import_id,
+                ImportRowOutcomeModel.source_row_number == source_row_number,
+            )
+        )
+        if existing is not None:
+            return
+        self._session.add(
+            ImportRowOutcomeModel(
+                id=f"import_row_outcome_{uuid4().hex}",
+                tenant_id=tenant_id,
+                import_id=import_id,
+                source_row_number=source_row_number,
+                outcome=outcome,
+                reason_code=reason_code,
+                evidence_reference=f"row:{source_row_number}",
+                created_at=datetime.now(UTC),
+            )
+        )
 
     def mark_processing_failed_once(
         self,
@@ -276,6 +428,25 @@ class CatalogImportRepository:
                 created_at=event.created_at.isoformat(),
             )
             for event in events
+        )
+
+    def list_row_failures(self, *, import_id: str, tenant_id: str) -> tuple[ImportRowFailureDTO, ...]:
+        outcomes = self._session.scalars(
+            select(ImportRowOutcomeModel)
+            .where(
+                ImportRowOutcomeModel.import_id == import_id,
+                ImportRowOutcomeModel.tenant_id == tenant_id,
+                ImportRowOutcomeModel.outcome == "rejected",
+            )
+            .order_by(ImportRowOutcomeModel.source_row_number)
+        ).all()
+        return tuple(
+            ImportRowFailureDTO(
+                source_row_number=outcome.source_row_number,
+                reason_code=outcome.reason_code or "row_rejected",
+                evidence_reference=outcome.evidence_reference,
+            )
+            for outcome in outcomes
         )
 
     def get_artifact_provider_version(self, *, import_id: str, tenant_id: str) -> str:
@@ -563,6 +734,7 @@ def _to_stored_import_dto(stored_import: CatalogImportModel) -> StoredImportDTO:
     return StoredImportDTO(
         id=stored_import.id,
         tenant_id=stored_import.tenant_id,
+        source_id=stored_import.source_id,
         status=ImportStatus(stored_import.status),
         artifact_key=stored_import.artifact_key,
         sha256=stored_import.sha256,
@@ -573,4 +745,17 @@ def _to_stored_import_dto(stored_import: CatalogImportModel) -> StoredImportDTO:
         correlation_id=stored_import.correlation_id,
         accepted_count=stored_import.accepted_count,
         rejected_count=stored_import.rejected_count,
+    )
+
+
+def _to_catalog_source_dto(source: CatalogSourceModel) -> CatalogSourceDTO:
+    created_at = source.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    return CatalogSourceDTO(
+        id=source.id,
+        tenant_id=source.tenant_id,
+        display_name=source.display_name,
+        active=source.active,
+        created_at=created_at.isoformat(),
     )

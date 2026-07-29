@@ -1,5 +1,5 @@
 import type { ProductDetailResponse } from "../schemas/view-model";
-import type { ProductBrowserRoute } from "./product-browser-route";
+import { DEFAULT_PRODUCT_LIFECYCLE_STATUSES, type ProductBrowserRoute } from "./product-browser-route";
 
 export type ProductDetailState =
   | { readonly kind: "initial_loading"; readonly tenantId: string; readonly productId: string; readonly returnRoute: ProductBrowserRoute }
@@ -20,7 +20,7 @@ export function productDetailInitialState(
   tenantId: string,
   productId: string,
   previous?: ProductDetailState,
-  returnRoute: ProductBrowserRoute = { cursor: null, limit: 50 },
+  returnRoute: ProductBrowserRoute = { cursor: null, lifecycleStatuses: DEFAULT_PRODUCT_LIFECYCLE_STATUSES, limit: 50 },
 ): ProductDetailState {
   if (!allowedCapabilities.includes("catalog.product:read")) {
     return {
@@ -38,7 +38,7 @@ export function productDetailInitialState(
 export function toProductDetailReadyState(
   detail: ProductDetailResponse,
   tenantId: string,
-  returnRoute: ProductBrowserRoute = { cursor: null, limit: 50 },
+  returnRoute: ProductBrowserRoute = { cursor: null, lifecycleStatuses: DEFAULT_PRODUCT_LIFECYCLE_STATUSES, limit: 50 },
 ): ProductDetailState {
   return { kind: "ready", tenantId, detail, returnRoute, refresh: "idle" };
 }
@@ -61,7 +61,7 @@ export function failProductDetailRequest(
   const returnRoute =
     current.kind === "initial_loading" || current.kind === "blocking_error" || current.kind === "not_found"
       ? current.returnRoute
-      : { cursor: null, limit: 50 };
+      : { cursor: null, lifecycleStatuses: DEFAULT_PRODUCT_LIFECYCLE_STATUSES, limit: 50 };
   if (kind === "not_found") return { kind: "not_found", tenantId: current.tenantId, message, returnRoute };
   const productId = current.kind === "blocking_error" || current.kind === "initial_loading" ? current.productId : "";
   return { kind: "blocking_error", tenantId: current.tenantId, productId, message, returnRoute };

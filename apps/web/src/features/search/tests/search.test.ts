@@ -41,6 +41,9 @@ const apiPayload = {
     position: 1,
     title: "Trail Shoe",
     supplierSku: "SKU-1",
+    catalogSourceId: "catalog_source_main",
+    catalogSourceDisplayName: "Northstar Main Feed",
+    lifecycleStatus: "active",
     brand: "Northstar",
     category: "Footwear",
     price: "89.99",
@@ -143,6 +146,7 @@ test("search UI renders evidence labels, paging controls, static result title, a
   assert.match(markup, /SKU-1/);
   assert.match(markup, /title/);
   assert.match(markup, /supplierSku/);
+  assert.match(markup, /Northstar Main Feed/);
   assert.match(markup, /import_1/);
   assert.doesNotMatch(markup, /\/products\/supplier_product_1/);
   assert.match(markup, /Search refresh failed/);
@@ -283,11 +287,12 @@ test("filter URL state is canonical and restores query filters and cursor", () =
       currency: "USD",
       minPrice: "80.00",
       maxPrice: "100.00",
+      lifecycleStatuses: ["active", "unknown"] as const,
     },
     cursor: "cursor_1",
   };
   const serialized = serializeRouteState(state);
-  assert.equal(serialized, "q=trail&category=footwear&brand=alpine&brand=northstar&currency=USD&minPrice=80.00&maxPrice=100.00&cursor=cursor_1");
+  assert.equal(serialized, "q=trail&category=footwear&brand=alpine&brand=northstar&currency=USD&minPrice=80.00&maxPrice=100.00&lifecycleStatus=active&lifecycleStatus=unknown&cursor=cursor_1");
   assert.deepEqual(routeStateFromParams(new URLSearchParams(serialized)), {
     query: "trail",
     filters: {
@@ -296,16 +301,17 @@ test("filter URL state is canonical and restores query filters and cursor", () =
       currency: "USD",
       minPrice: "80.00",
       maxPrice: "100.00",
+      lifecycleStatuses: ["active", "unknown"],
     },
     cursor: "cursor_1",
   });
 });
 
 test("filter state validates price currency, removes chips, and clears all filters", () => {
-  const filters = addFilterValue({ brand: [], category: [], currency: null, minPrice: null, maxPrice: null }, "brand", "Northstar");
+  const filters = addFilterValue(clearFilters(), "brand", "Northstar");
   assert.deepEqual(filters.brand, ["northstar"]);
   assert.equal(searchFiltersAreValid({ ...filters, minPrice: "80.00" }), false);
   assert.equal(searchFiltersAreValid({ ...filters, currency: "USD", minPrice: "80.00", maxPrice: "100.00" }), true);
   assert.deepEqual(removeFilterValue(filters, "brand", "northstar").brand, []);
-  assert.deepEqual(clearFilters(), { brand: [], category: [], currency: null, minPrice: null, maxPrice: null });
+  assert.deepEqual(clearFilters(), { brand: [], category: [], currency: null, minPrice: null, maxPrice: null, lifecycleStatuses: ["active", "unknown"] });
 });

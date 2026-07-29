@@ -14,7 +14,7 @@ from commerce_ai_api.db.base import Base
 from commerce_ai_api.main import create_app
 from commerce_ai_api.modules.catalog.infrastructure.persistence.models import SupplierProductModel
 from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence import models as ingestion_models
-from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.models import CatalogImportModel
+from commerce_ai_api.modules.catalog_ingestion.infrastructure.persistence.models import CatalogImportModel, CatalogSourceModel
 from commerce_ai_api.modules.identity.domain.entities import User
 from commerce_ai_api.modules.identity.domain.passwords import hash_password
 from commerce_ai_api.modules.identity.application.errors import AuthorizationDeniedError
@@ -82,6 +82,19 @@ def _login(client: TestClient, *, tenant_id: str = "tenant_northstar") -> None:
 
 
 def _seed_import(session: Session, tenant_id: str) -> None:
+    source_id = f"catalog_source_legacy_{tenant_id}"
+    session.add(
+        CatalogSourceModel(
+            id=source_id,
+            tenant_id=tenant_id,
+            normalized_display_name="browser upload",
+            display_name="Browser Upload",
+            active=True,
+            created_by_actor_id="system_test",
+            create_operation_id=f"operation_source_{tenant_id}",
+            created_at=_NOW,
+        )
+    )
     session.add(
         CatalogImportModel(
             id=f"import_{tenant_id}",
@@ -104,9 +117,13 @@ def _seed_import(session: Session, tenant_id: str) -> None:
 
 
 def _product(product_id: str, *, tenant_id: str, row: int, updated_at: datetime, title: str) -> SupplierProductModel:
+    source_id = f"catalog_source_legacy_{tenant_id}"
     return SupplierProductModel(
         id=product_id,
         tenant_id=tenant_id,
+        catalog_source_id=source_id,
+        normalized_supplier_sku=f"sku-{row}",
+        lifecycle_status="unknown",
         import_id=f"import_{tenant_id}",
         source_row_number=row,
         supplier_sku=f"SKU-{row}",
@@ -146,6 +163,8 @@ def test_browse_products_is_tenant_scoped_keyset_paginated_and_empty() -> None:
     first_body = first_page.json()
     assert [item["id"] for item in first_body["items"]] == ["supplier_product_new"]
     assert "tenantId" not in first_body["items"][0]
+    assert first_body["items"][0]["catalogSourceId"] == "catalog_source_legacy_tenant_northstar"
+    assert first_body["items"][0]["catalogSourceDisplayName"] == "Browser Upload"
     assert first_body["items"][0]["updatedAt"].endswith("Z")
     assert first_body["nextCursor"]
 
@@ -171,6 +190,28 @@ def test_browse_products_is_tenant_scoped_keyset_paginated_and_empty() -> None:
     assert empty.status_code == 200
     assert empty.json()["items"] == []
     assert empty.json()["nextCursor"] is None
+
+
+def test_browse_products_hides_inactive_until_customer_includes_it() -> None:
+    client, session = _client()
+    _seed_identity(session, tenant_id="tenant_northstar")
+    _seed_import(session, "tenant_northstar")
+    active = _product("supplier_product_active", tenant_id="tenant_northstar", row=1, updated_at=_NOW, title="Active Shoe")
+    active.lifecycle_status = "active"
+    inactive = _product("supplier_product_inactive", tenant_id="tenant_northstar", row=2, updated_at=_NOW, title="Inactive Shoe")
+    inactive.lifecycle_status = "inactive"
+    session.add_all([active, inactive])
+    session.commit()
+    _login(client, tenant_id="tenant_northstar")
+
+    default_page = client.get("/products")
+    explicit_page = client.get("/products?lifecycleStatus=active&lifecycleStatus=inactive&lifecycleStatus=unknown")
+
+    assert [item["id"] for item in default_page.json()["items"]] == ["supplier_product_active"]
+    assert {item["id"] for item in explicit_page.json()["items"]} == {
+        "supplier_product_active",
+        "supplier_product_inactive",
+    }
 
 
 def test_product_browse_rejects_invalid_cursor_unauthenticated_and_denied(monkeypatch) -> None:
@@ -224,6 +265,8 @@ def test_product_detail_returns_provenance_and_safe_not_found_for_unknown_or_for
     assert body["id"] == "supplier_product_detail"
     assert body["title"] == "Detail Shoe"
     assert body["supplierSku"] == "SKU-7"
+    assert body["catalogSourceId"] == "catalog_source_legacy_tenant_northstar"
+    assert body["catalogSourceDisplayName"] == "Browser Upload"
     assert body["brand"] == "Northstar"
     assert body["category"] == "Footwear"
     assert body["price"] == "89.99"

@@ -104,13 +104,24 @@ def _login(client: TestClient) -> None:
     assert response.status_code == 200
 
 
+def _create_source(client: TestClient, name: str = "Northstar Main Supplier") -> dict:
+    response = client.post(
+        "/imports/sources",
+        json={"displayName": name, "operationId": f"operation_source_{name.lower().replace(' ', '_')}"},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
 def test_unsupported_import_upload_is_rejected_safely() -> None:
     client, session = _client()
     _seed_identity(session)
     _login(client)
+    source = _create_source(client)
 
     response = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={"file": ("products.txt", b"not a catalog", "text/plain")},
     )
 
@@ -125,9 +136,11 @@ def test_browser_csv_mime_alias_is_normalized_to_the_catalog_csv_contract() -> N
     client, session = _client()
     _seed_identity(session)
     _login(client)
+    source = _create_source(client)
 
     response = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "products.csv",
@@ -147,9 +160,11 @@ def test_invalid_json_import_is_rejected_before_reservation_or_storage() -> None
     client, session = _client()
     _seed_identity(session)
     _login(client)
+    source = _create_source(client)
 
     response = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={"file": ("products.json", b'{"supplier_sku":"SKU-1"}', "application/json")},
     )
 
@@ -165,9 +180,11 @@ def test_non_comma_delimited_csv_is_rejected_before_reservation_or_storage() -> 
     client, session = _client()
     _seed_identity(session)
     _login(client)
+    source = _create_source(client)
 
     response = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "products.csv",
@@ -192,6 +209,7 @@ def test_denied_role_cannot_upload_import() -> None:
 
     response = client.post(
         "/imports",
+        data={"catalogSourceId": "catalog_source_unavailable"},
         files={"file": ("products.csv", b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n", "text/csv")},
     )
 
@@ -202,9 +220,11 @@ def test_catalog_manager_upload_creates_one_queued_import_with_an_outbox_record(
     client, session = _client()
     _seed_identity(session)
     _login(client)
+    source = _create_source(client)
 
     response = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "northstar-products.csv",
@@ -243,20 +263,225 @@ def test_catalog_manager_upload_creates_one_queued_import_with_an_outbox_record(
     assert outbox.status == "pending"
 
 
+def test_import_upload_requires_active_catalog_source_selection() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    _login(client)
+
+    response = client.post(
+        "/imports",
+        files={
+            "file": (
+                "northstar-products.csv",
+                b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
+                "text/csv",
+            )
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "catalog_source_required",
+        "message": "Select an active catalog source before uploading.",
+    }
+    assert session.scalar(select(import_models.CatalogImportModel)) is None
+
+
+def test_import_upload_persists_selected_active_catalog_source() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    _login(client)
+    source = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    ).json()
+
+    response = client.post(
+        "/imports",
+        data={"catalogSourceId": source["id"]},
+        files={
+            "file": (
+                "northstar-products.csv",
+                b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
+                "text/csv",
+            )
+        },
+    )
+
+    assert response.status_code == 202
+    stored_import = session.scalar(select(import_models.CatalogImportModel))
+    assert stored_import is not None
+    assert stored_import.source_id == source["id"]
+    assert f"/{source['id']}/" in stored_import.artifact_key
+
+
+def test_import_upload_rejects_inactive_catalog_source_without_reservation() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    _login(client)
+    source = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    ).json()
+    stored_source = session.get(import_models.CatalogSourceModel, source["id"])
+    assert stored_source is not None
+    stored_source.active = False
+    session.commit()
+
+    response = client.post(
+        "/imports",
+        data={"catalogSourceId": source["id"]},
+        files={
+            "file": (
+                "northstar-products.csv",
+                b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
+                "text/csv",
+            )
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "catalog_source_not_found"
+    assert session.scalar(select(import_models.CatalogImportModel)) is None
+
+
+def test_import_upload_rejects_foreign_catalog_source_without_reservation() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    now = datetime.now(UTC)
+    TenantRepository(session).upsert(
+        Tenant(id="tenant_acme", name="Acme Goods", slug="acme-goods", created_at=now)
+    )
+    session.add(
+        import_models.CatalogSourceModel(
+            id="catalog_source_acme",
+            tenant_id="tenant_acme",
+            normalized_display_name="acme supplier",
+            display_name="Acme Supplier",
+            active=True,
+            created_by_actor_id="user_acme",
+            create_operation_id="operation_acme_source",
+            created_at=now,
+        )
+    )
+    session.commit()
+    _login(client)
+
+    response = client.post(
+        "/imports",
+        data={"catalogSourceId": "catalog_source_acme"},
+        files={
+            "file": (
+                "northstar-products.csv",
+                b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
+                "text/csv",
+            )
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "catalog_source_not_found"
+    assert session.scalar(select(import_models.CatalogImportModel)) is None
+
+
+def test_catalog_manager_creates_and_lists_active_catalog_sources_for_tenant() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    _login(client)
+
+    created = client.post(
+        "/imports/sources",
+        json={"displayName": "  Northstar Main Supplier  ", "operationId": "operation_source_main"},
+    )
+    listed = client.get("/imports/sources")
+
+    assert created.status_code == 201
+    created_body = created.json()
+    assert created_body["tenantId"] == "tenant_northstar"
+    assert created_body["displayName"] == "Northstar Main Supplier"
+    assert created_body["active"] is True
+
+    assert listed.status_code == 200
+    assert listed.json() == {"items": [created_body]}
+    stored_source = session.scalar(select(import_models.CatalogSourceModel))
+    assert stored_source is not None
+    assert stored_source.tenant_id == "tenant_northstar"
+    assert stored_source.normalized_display_name == "northstar main supplier"
+
+
+def test_catalog_source_create_is_idempotent_for_operation_and_normalized_name() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    _login(client)
+
+    first = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    )
+    operation_replay = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    )
+    name_replay = client.post(
+        "/imports/sources",
+        json={"displayName": " northstar   MAIN supplier ", "operationId": "operation_source_retry"},
+    )
+
+    assert first.status_code == 201
+    assert operation_replay.json()["id"] == first.json()["id"]
+    assert name_replay.json()["id"] == first.json()["id"]
+    assert len(session.scalars(select(import_models.CatalogSourceModel)).all()) == 1
+
+
+def test_inactive_catalog_sources_are_hidden_from_default_listing() -> None:
+    client, session = _client()
+    _seed_identity(session)
+    _login(client)
+    created = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    )
+    stored_source = session.get(import_models.CatalogSourceModel, created.json()["id"])
+    assert stored_source is not None
+    stored_source.active = False
+    session.commit()
+
+    active_only = client.get("/imports/sources")
+    all_sources = client.get("/imports/sources?activeOnly=false")
+
+    assert active_only.status_code == 200
+    assert active_only.json() == {"items": []}
+    assert all_sources.status_code == 200
+    assert [source["id"] for source in all_sources.json()["items"]] == [created.json()["id"]]
+
+
+def test_denied_role_cannot_create_catalog_source() -> None:
+    client, session = _client()
+    _seed_identity(session, role=Role.VIEWER)
+    _login(client)
+
+    response = client.post(
+        "/imports/sources",
+        json={"displayName": "Northstar Main Supplier", "operationId": "operation_source_main"},
+    )
+
+    assert response.status_code == 403
+    assert session.scalar(select(import_models.CatalogSourceModel)) is None
+
+
 def test_exact_same_tenant_upload_returns_existing_import_without_creating_new_durable_work() -> None:
     client, session = _client()
     _seed_identity(session)
     _login(client)
-    upload = {
-        "file": (
-            "northstar-products.csv",
-            b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
-            "text/csv",
-        )
-    }
+    source = _create_source(client)
+    upload = (
+        "northstar-products.csv",
+        b"supplier_sku,title,price,currency\nSKU-1,Trail Shoe,89.99,USD\n",
+        "text/csv",
+    )
 
-    created = client.post("/imports", files=upload)
-    replay = client.post("/imports", files=upload)
+    created = client.post("/imports", data={"catalogSourceId": source["id"]}, files={"file": upload})
+    replay = client.post("/imports", data={"catalogSourceId": source["id"]}, files={"file": upload})
 
     assert created.status_code == 202
     assert replay.status_code == 409
@@ -276,8 +501,10 @@ def test_import_detail_returns_a_bounded_keyset_product_page() -> None:
     client, session = _client()
     _seed_identity(session)
     _login(client)
+    source = _create_source(client)
     upload = client.post(
         "/imports",
+        data={"catalogSourceId": source["id"]},
         files={
             "file": (
                 "northstar-products.csv",
@@ -292,6 +519,7 @@ def test_import_detail_returns_a_bounded_keyset_product_page() -> None:
         products.upsert_from_import(
             UpsertSupplierProductCommand(
                 tenant_id="tenant_northstar",
+                catalog_source_id=source["id"],
                 import_id=import_id,
                 source_row_number=row_number,
                 supplier_sku=f"SKU-{row_number}",
@@ -304,6 +532,8 @@ def test_import_detail_returns_a_bounded_keyset_product_page() -> None:
                 manufacturer_part_number=None,
                 raw_source={"supplier_sku": f"SKU-{row_number}"},
                 provenance={"sourceRowNumber": row_number},
+                operation_id=f"operation_seed_{row_number}",
+                correlation_id=f"correlation_seed_{row_number}",
             )
         )
     session.commit()
@@ -313,5 +543,6 @@ def test_import_detail_returns_a_bounded_keyset_product_page() -> None:
     assert response.status_code == 200
     page = response.json()["productsPage"]
     assert [item["sourceRowNumber"] for item in page["items"]] == [1, 2]
+    assert {item["catalogSourceDisplayName"] for item in page["items"]} == {source["displayName"]}
     assert page["nextAfterRow"] == 2
     assert page["limit"] == 2

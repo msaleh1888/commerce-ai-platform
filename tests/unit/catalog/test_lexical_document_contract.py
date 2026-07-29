@@ -26,6 +26,8 @@ def test_lexical_document_match_is_plain_data_without_persistence_payload() -> N
         product_id="supplier_product_1",
         title="Trail Shoe",
         supplier_sku="SKU-1",
+        catalog_source_id="catalog_source_main",
+        lifecycle_status="active",
         brand="Northstar",
         category="Footwear",
         price=Decimal("89.99"),

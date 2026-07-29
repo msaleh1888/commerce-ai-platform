@@ -10,7 +10,28 @@ const validDetail = {
   auditHistory: [],
   counts: { accepted: 0, rejected: 0 },
   id: "import_1",
-  productsPage: { items: [], limit: 50, nextAfterRow: null },
+  productsPage: {
+    items: [{
+      brand: null,
+      catalogSourceDisplayName: "Northstar Main Feed",
+      catalogSourceId: "catalog_source_main",
+      category: null,
+      currency: "USD",
+      gtin: null,
+      id: "supplier_product_1",
+      lifecycleStatus: "active",
+      manufacturerPartNumber: null,
+      price: "89.99",
+      provenance: { sourceRowNumber: 1 },
+      rawSource: { supplier_sku: "SKU-1" },
+      sourceRowNumber: 1,
+      supplierSku: "SKU-1",
+      title: "Trail Shoe",
+    }],
+    limit: 50,
+    nextAfterRow: null,
+  },
+  rowFailures: [{ evidenceReference: "row:3:availability_status", reasonCode: "unsupported_availability_status", sourceRowNumber: 3 }],
   source: {
     byteSize: 10,
     contentType: "text/csv",
@@ -32,6 +53,8 @@ test("import detail validates the response and forwards abort signals", async ()
   const detail = await loadImportDetail("import_1", { signal: controller.signal });
 
   assert.equal(detail.id, "import_1");
+  assert.equal(detail.productsPage.items[0].catalogSourceDisplayName, "Northstar Main Feed");
+  assert.equal(detail.rowFailures[0].reasonCode, "unsupported_availability_status");
   assert.equal(receivedSignal, controller.signal);
 });
 
@@ -67,6 +90,7 @@ test("CSV uploads normalize a browser MIME alias to text/csv", async () => {
     assert.ok(body instanceof FormData);
     const file = body.get("file");
     assert.ok(file instanceof File);
+    assert.equal(body.get("catalogSourceId"), "catalog_source_main");
     assert.equal(file.name, "supplier.csv");
     assert.equal(file.type, "text/csv");
     return Response.json({ id: "import_1", tenantId: "tenant_northstar", status: "queued" });
@@ -76,6 +100,7 @@ test("CSV uploads normalize a browser MIME alias to text/csv", async () => {
     new File(["supplier_sku,title,price,currency\\nSKU-1,Trail Shoe,89.99,USD\\n"], "supplier.csv", {
       type: "application/vnd.ms-excel",
     }),
+    "catalog_source_main",
   );
 });
 
@@ -87,7 +112,7 @@ test("catalog upload preserves the API safe validation message", async () => {
     );
 
   await assert.rejects(
-    uploadSupplierCatalog(new File(["not a catalog"], "products.txt", { type: "text/plain" })),
+    uploadSupplierCatalog(new File(["not a catalog"], "products.txt", { type: "text/plain" }), "catalog_source_main"),
     (error: unknown) =>
       error instanceof ApiClientError &&
       error.kind === "validation" &&
@@ -111,6 +136,7 @@ test("catalog upload returns the existing import for a duplicate-content conflic
     new File(["supplier_sku,title,price,currency\\nSKU-1,Trail Shoe,89.99,USD\\n"], "supplier.csv", {
       type: "text/csv",
     }),
+    "catalog_source_main",
   );
 
   assert.deepEqual(result, {

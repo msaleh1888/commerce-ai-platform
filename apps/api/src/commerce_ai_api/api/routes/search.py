@@ -77,6 +77,7 @@ def search_products(
     currency: str | None = Query(default=None),
     min_price: str | None = Query(default=None, alias="minPrice"),
     max_price: str | None = Query(default=None, alias="maxPrice"),
+    lifecycle_status: list[str] | None = Query(default=None, alias="lifecycleStatus"),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=50),
     authenticated_session: AuthenticatedSessionDTO = Depends(require_capability("catalog.product:read")),
@@ -94,6 +95,7 @@ def search_products(
                 currency=currency,
                 min_price=min_price,
                 max_price=max_price,
+                lifecycle_statuses=tuple(lifecycle_status or ()),
             )
         )
     except InvalidSearchQueryError:
@@ -117,6 +119,9 @@ def search_products(
                 position=item.position,
                 title=item.title,
                 supplierSku=item.supplier_sku,
+                catalogSourceId=item.catalog_source_id,
+                catalogSourceDisplayName=item.catalog_source_display_name,
+                lifecycleStatus=item.lifecycle_status,
                 brand=item.brand,
                 category=item.category,
                 price=str(item.price),

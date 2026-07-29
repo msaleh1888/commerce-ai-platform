@@ -2,12 +2,15 @@ import { ApiClientError } from "@/lib/api-client";
 
 import type { SearchFilterOption, SearchResponse } from "../schemas/view-model";
 
+const DEFAULT_SEARCH_LIFECYCLE_STATUSES = ["active", "unknown"] as const;
+
 export type SearchFilters = {
   readonly brand: readonly string[];
   readonly category: readonly string[];
   readonly currency: string | null;
   readonly minPrice: string | null;
   readonly maxPrice: string | null;
+  readonly lifecycleStatuses: readonly ("active" | "inactive" | "unknown")[];
 };
 
 export type SearchRequestState = {
@@ -66,7 +69,7 @@ export function searchIdleState(
 }
 
 export function clearFilters(): SearchFilters {
-  return { brand: [], category: [], currency: null, minPrice: null, maxPrice: null };
+  return { brand: [], category: [], currency: null, minPrice: null, maxPrice: null, lifecycleStatuses: DEFAULT_SEARCH_LIFECYCLE_STATUSES };
 }
 
 export function initialFilterOptionState(): SearchFilterOptionState {
@@ -256,6 +259,7 @@ export function filtersAreActive(filters: SearchFilters): boolean {
     filters.brand.length > 0 ||
     filters.category.length > 0 ||
     Boolean(filters.currency || filters.minPrice || filters.maxPrice)
+    || filters.lifecycleStatuses.join(",") !== "active,unknown"
   );
 }
 
@@ -276,6 +280,7 @@ export function routeStateFromParams(params: URLSearchParams): SearchRouteState 
     currency: params.get("currency"),
     minPrice: params.get("minPrice"),
     maxPrice: params.get("maxPrice"),
+    lifecycleStatuses: canonicalLifecycleStatuses(params.getAll("lifecycleStatus")),
   };
   return {
     query: params.get("q") ?? "",
@@ -287,14 +292,25 @@ export function routeStateFromParams(params: URLSearchParams): SearchRouteState 
 export function serializeRouteState(routeState: SearchRouteState): string {
   const params = new URLSearchParams();
   params.set("q", routeState.query);
-  const filters = routeState.filters ?? clearFilters();
+  const filters = { ...clearFilters(), ...(routeState.filters ?? {}) };
   for (const category of [...filters.category].sort()) params.append("category", category);
   for (const brand of [...filters.brand].sort()) params.append("brand", brand);
   if (filters.currency) params.set("currency", filters.currency);
   if (filters.minPrice) params.set("minPrice", filters.minPrice);
   if (filters.maxPrice) params.set("maxPrice", filters.maxPrice);
+  for (const status of filters.lifecycleStatuses) params.append("lifecycleStatus", status);
   if (routeState.cursor) params.set("cursor", routeState.cursor);
   return params.toString();
+}
+
+export function canonicalLifecycleStatuses(values: readonly string[]): readonly ("active" | "inactive" | "unknown")[] {
+  const valid = new Set(["active", "inactive", "unknown"]);
+  const statuses = [...new Set(values.map((value) => value.trim().toLowerCase()).filter((value) => valid.has(value)))] as (
+    | "active"
+    | "inactive"
+    | "unknown"
+  )[];
+  return statuses.length > 0 ? statuses.sort() : DEFAULT_SEARCH_LIFECYCLE_STATUSES;
 }
 
 export function routeStateIdentity(routeState: SearchRouteState): string | null;

@@ -21,6 +21,9 @@ class ProductListItemResponse(BaseModel):
     id: str
     title: str
     supplierSku: str
+    catalogSourceId: str
+    catalogSourceDisplayName: str | None
+    lifecycleStatus: str
     brand: str | None
     category: str | None
     price: str

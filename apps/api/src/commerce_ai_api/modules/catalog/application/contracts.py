@@ -11,11 +11,12 @@ from commerce_ai_api.modules.catalog.application.dtos import (
     SearchFilterOptionDTO,
     SupplierProductPageDTO,
     UpsertSupplierProductCommand,
+    UpsertSupplierProductResultDTO,
 )
 
 
 class SupplierProductWriter(Protocol):
-    def upsert_from_import(self, command: UpsertSupplierProductCommand) -> None:
+    def upsert_from_import(self, command: UpsertSupplierProductCommand) -> UpsertSupplierProductResultDTO:
         ...
 
 
@@ -39,6 +40,7 @@ class CatalogProductReader(Protocol):
         as_of: datetime,
         last_updated_at: datetime | None,
         last_id: str | None,
+        lifecycle_statuses: tuple[str, ...],
         limit: int,
     ) -> ProductBrowserPageDTO:
         ...
@@ -56,9 +58,4 @@ class CatalogProductFilterOptionReader(Protocol):
     def suggest_options(
         self, *, tenant_id: str, field: str, q: str | None, limit: int
     ) -> tuple[SearchFilterOptionDTO, ...]:
-        ...
-
-
-class CatalogProductFilterOptionReader(Protocol):
-    def suggest_options(self, *, tenant_id: str, field: str, q: str | None, limit: int) -> tuple[SearchFilterOptionDTO, ...]:
         ...

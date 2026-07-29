@@ -20,6 +20,14 @@ class DuplicateImportContentError(Exception):
         super().__init__(import_id)
 
 
+class CatalogSourceRequiredError(Exception):
+    """Raised when an import command omits the required active source selection."""
+
+
+class CatalogSourceUnavailableError(Exception):
+    """Raised when a source is missing, inactive, or outside the active tenant."""
+
+
 class ImportProcessingLeaseActiveError(Exception):
     """Raised when another delivery still owns the durable processing lease."""
 
