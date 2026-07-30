@@ -193,6 +193,7 @@ jobs:
         working-directory: apps/web
         env:
           COMMERCE_AI_E2E_PASSWORD: ci-only-demo-password
+          COMMERCE_AI_E2E_EXTERNAL_WORKER: "true"
         run: npm run test:e2e:full-stack
 
       - name: Upload full-stack diagnostics on failure
