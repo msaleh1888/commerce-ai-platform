@@ -163,11 +163,17 @@ jobs:
         run: |
           cookie_jar="$RUNNER_TEMP/commerce-ai-session-cookie.txt"
           catalog_file="$RUNNER_TEMP/northstar-products.csv"
+          source=$(curl --fail --silent --show-error --cookie "$cookie_jar" \
+            --header 'Content-Type: application/json' \
+            --data '{"displayName":"CI Northstar Products","operationId":"ci-compose-import-source"}' \
+            http://localhost:8000/imports/sources)
+          catalog_source_id=$(printf '%s' "$source" | python -c 'import json, sys; print(json.load(sys.stdin)["id"])')
           cat > "$catalog_file" <<'CSV'
           supplier_sku,title,brand,category,price,currency,gtin,mpn
           SKU-CI-1,Northstar Trail Shoe,Northstar,Footwear,89.99,USD,1234567890123,MPN-CI-1
           CSV
           upload=$(curl --fail --silent --show-error --cookie "$cookie_jar" \
+            --form "catalogSourceId=${catalog_source_id}" \
             --form "file=@${catalog_file};type=text/csv" \
             http://localhost:8000/imports)
           import_id=$(printf '%s' "$upload" | python -c 'import json, sys; print(json.load(sys.stdin)["id"])')
@@ -187,6 +193,7 @@ jobs:
         working-directory: apps/web
         env:
           COMMERCE_AI_E2E_PASSWORD: ci-only-demo-password
+          COMMERCE_AI_E2E_EXTERNAL_WORKER: "true"
         run: npm run test:e2e:full-stack
 
       - name: Upload full-stack diagnostics on failure

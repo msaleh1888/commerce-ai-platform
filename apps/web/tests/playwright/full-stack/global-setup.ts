@@ -35,6 +35,10 @@ function workerEnvironment(repoRoot: string, databaseURL: string): NodeJS.Proces
 
 export default async function globalSetup(config: FullConfig) {
   void config;
+  if (process.env.COMMERCE_AI_E2E_EXTERNAL_WORKER === "true") {
+    return undefined;
+  }
+
   const repoRoot = path.resolve(__dirname, "..", "..", "..", "..", "..");
   const databaseURL =
     process.env.COMMERCE_AI_DATABASE_URL ??
